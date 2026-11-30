@@ -3294,7 +3294,7 @@ Narra has no `this`. A function gets the value as a parameter.
 
 A call that takes a name as `mutable` may change it, so the rest of the same expression cannot read or pass that name.
 
-Fix: read what you need into a local first, then make the call. `narrac apply-fix` does this when it can.
+Fix: read what you need into a local first, then make the call. `narrac apply-fix` does this when it can. It offers no fix when the read is inside the arguments of the call itself, because there the call must change (E0319 reports it).
 
 Example: `const total = x.n + bump(mutable x)` becomes `const before = x.n` and `const total = before + bump(mutable x)`.
 

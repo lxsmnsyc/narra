@@ -31,7 +31,7 @@ import {
   DistinctDecl,
 } from "narrac/syntax/ast"
 import { writeRefinementItems } from "narrac/tools/querysignature"
-import { Parsed, Diagnostic, parse } from "narrac/syntax/parser"
+import { Parsed, Diagnostic, parseWithTypes } from "narrac/syntax/parser"
 import { Token, TokenKind, lex } from "narrac/syntax/lexer"
 
 const TO_VALUE_PREFIX = "__shapeToValue_"
@@ -83,28 +83,51 @@ export function addShapeDerives(
 ): Result<Parsed, Diagnostic> from parsed uses alloc {
   let builder = Str.builder()
   let found = false
+  let derivePos = Pos { line: 1, column: 1 }
+  let typeNames: Array<string> = []
   for (const declaration of Arrays.values(parsed.file.declarations)) {
     match (declaration) {
       Decl.Struct(structDecl) => {
         if (derivesShape(structDecl.derived)) {
+          Arrays.push(mutable typeNames, structDecl.name)
+          for (const field of Arrays.values(structDecl.fields)) {
+            collectTypeNames(mutable typeNames, field.type)
+          }
           const header = TypeHeader { name: structDecl.name, parameters: structDecl.typeParameters }
           writeStructToValue(mutable builder, header, structDecl.fields)
           writeStructFromValue(mutable builder, header, structDecl.fields)
+          if (!found) {
+            derivePos = structDecl.pos
+          }
           found = true
         }
       }
       Decl.Enum(enumDecl) => {
         if (derivesShape(enumDecl.derived)) {
+          Arrays.push(mutable typeNames, enumDecl.name)
+          for (const variant of Arrays.values(enumDecl.variants)) {
+            for (const field of Arrays.values(variant.fields)) {
+              collectTypeNames(mutable typeNames, field.type)
+            }
+          }
           const header = TypeHeader { name: enumDecl.name, parameters: enumDecl.typeParameters }
           writeEnumToValue(mutable builder, header, enumDecl.variants)
           writeEnumFromValue(mutable builder, header, enumDecl.variants)
+          if (!found) {
+            derivePos = enumDecl.pos
+          }
           found = true
         }
       }
       Decl.Distinct(distinctDecl) => {
         if (derivesShape(distinctDecl.derived)) {
+          Arrays.push(mutable typeNames, distinctDecl.name)
+          collectTypeNames(mutable typeNames, distinctDecl.base)
           writeDistinctToValue(mutable builder, distinctDecl.name)
           writeDistinctFromValue(mutable builder, distinctDecl)
+          if (!found) {
+            derivePos = distinctDecl.pos
+          }
           found = true
         }
       }
@@ -129,9 +152,13 @@ export function addShapeDerives(
   )
   Str.append(mutable text, "import * as __ShapeText from \"std/string\"\n")
   Str.append(mutable text, Str.build(builder))
-  const generated = parse(Str.build(text), parsed.nextId)
+  const generated = parseWithTypes(Str.build(text), parsed.nextId, typeNames)
   if (generated is Err(diagnostic)) {
-    panic(`derives Shape: generated code does not parse: ${diagnostic.message}`)
+    return Err(Diagnostic {
+      code: "E0213",
+      pos: derivePos,
+      message: `derives Shape wrote code that does not parse: ${diagnostic.message}`,
+    })
   }
   let imports = copy(parsed.file.imports)
   for (const importDecl of Arrays.values(generated.value.file.imports)) {
@@ -145,6 +172,16 @@ export function addShapeDerives(
     file: File { ...parsed.file, imports, declarations },
     nextId: generated.value.nextId,
   })
+}
+
+function collectTypeNames(mutable names: Array<string>, typeExpr: TypeExpr) uses alloc {
+  // The generated text is parsed on its own, so the parser takes a lowercase name for a type only when told.
+  if (!typeExpr.isFunc && !typeExpr.isTuple) {
+    Arrays.push(mutable names, typeExpr.name)
+  }
+  for (const argument of Arrays.values(typeExpr.arguments)) {
+    collectTypeNames(mutable names, argument)
+  }
 }
 
 // Whether a name is one the derive writes into the file: the hidden imports,

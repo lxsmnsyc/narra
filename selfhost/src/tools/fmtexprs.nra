@@ -43,6 +43,12 @@ import {
   printDangling,
   printBracketed,
   hoistTrailingComments,
+  hasTrailingLineCommentBefore,
+  adoptTrailingComments,
+  printLeadingComments,
+  removeComments,
+  getLeadingBefore,
+  hasDangling,
   hasLeading,
   hasTrailing,
   hasCommentInParens,
@@ -382,9 +388,10 @@ function printExpressionBody(
       keys,
       values,
     )
-    Expr.CallExpr(id, _, callee, typeArguments, arguments) => printCall(
+    Expr.CallExpr(id, pos, callee, typeArguments, arguments) => printCall(
       printer,
       id,
+      pos,
       callee,
       typeArguments,
       arguments,
@@ -438,6 +445,7 @@ function getLiteralText(
 function printCall(
   printer: Printer,
   callId: int,
+  openPos: Pos,
   callee: Expr,
   typeArguments: Array<TypeExpr>,
   arguments: Array<Arg>,
@@ -445,10 +453,48 @@ function printCall(
   if (isTaggedArguments(arguments)) {
     return printTaggedTemplate(printer, callId, callee, arguments[0].pos)
   }
+  // Comments inside the parentheses of an empty argument list stay there.
+  if (Arrays.length(arguments) == 0) {
+    const adopted = adoptTrailingComments(
+      printer,
+      getIdKey(getExprId(callee)),
+      getIdKey(callId),
+      getOffset(printer.source, openPos),
+    )
+    return printCallParts(adopted, callId, openPos, callee, typeArguments, arguments)
+  }
+  return printCallParts(printer, callId, openPos, callee, typeArguments, arguments)
+}
+
+function printCallParts(
+  printer: Printer,
+  callId: int,
+  openPos: Pos,
+  callee: Expr,
+  typeArguments: Array<TypeExpr>,
+  arguments: Array<Arg>,
+): Document from printer uses alloc {
+  // A line comment between the callee and its parentheses ends the line, so the parentheses
+  // start the next one.
+  let separator = createConcat([])
+  if (
+    hasTrailingLineCommentBefore(
+      printer,
+      getIdKey(getExprId(callee)),
+      getOffset(printer.source, openPos),
+    )
+  ) {
+    separator = createIndent(Document.HardLine)
+  }
+  let argumentsDocument = printArguments(printer, arguments)
+  if (Arrays.length(arguments) == 0 && hasDangling(printer, getIdKey(callId))) {
+    argumentsDocument = printBracketed("(", printDangling(printer, getIdKey(callId)), ")")
+  }
   return createConcat([
     printWithMinimum(printer, callee, PRIMARY_PRECEDENCE),
     printTypeArguments(printer, typeArguments),
-    printArguments(printer, arguments),
+    separator,
+    argumentsDocument,
   ])
 }
 
@@ -1264,7 +1310,19 @@ function printAlternatives(
   // One line when it fits, otherwise each further alternative on its own line, starting with a bar.
   let rest: Array<Document> = []
   for (const index of Ranges.between(1, Arrays.length(alternatives))) {
+    // A comment before an alternative stays before its bar.
+    const key = getIdKey(getPatternId(alternatives[index]))
+    const leading = getLeadingBefore(printer, key, 2147483647)
     Arrays.push(mutable rest, Document.Line)
+    if (Arrays.length(leading) > 0) {
+      Arrays.push(mutable rest, printLeadingComments(printer, key))
+      Arrays.push(mutable rest, createText("| "))
+      Arrays.push(
+        mutable rest,
+        printPattern(removeComments(printer, key, leading), alternatives[index]),
+      )
+      continue
+    }
     Arrays.push(mutable rest, createText("| "))
     Arrays.push(mutable rest, printPattern(printer, alternatives[index]))
   }

@@ -195,6 +195,9 @@ struct Parser {
   // typeNames are the type parameters of the declaration being parsed. A
   // lowercase one still counts as a type in `id<t>(x)`.
   typeNames: Array<string>
+  // knownTypes are type names that hold for the whole file, whatever their
+  // spelling. Only generated code sets them.
+  knownTypes: Array<string>
   // facts are the side tables for fixes; parse completes them with the source
   // facts (finishFacts). resultFunction is set inside a function declared to
   // return Result, where `throw x` can become `return Err(x)`.
@@ -243,6 +246,14 @@ const COMPOUND_OPERATORS = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"]
 const IS_LEVEL = 2
 
 export function parse(source: string, firstId: int): Result<Parsed, Diagnostic> uses alloc {
+  return parseWithTypes(source, firstId, [])
+}
+
+export function parseWithTypes(
+  source: string,
+  firstId: int,
+  knownTypes: Array<string>,
+): Result<Parsed, Diagnostic> uses alloc {
   let parser = Parser {
     tokens: [],
     index: 0,
@@ -251,6 +262,7 @@ export function parse(source: string, firstId: int): Result<Parsed, Diagnostic> 
     ternaryIds: [],
     collector: createCollector(false),
     typeNames: [],
+    knownTypes: copy(knownTypes),
     facts: createEmptyFacts(),
     resultFunction: false,
     statementStart: 0 - 1,
@@ -294,6 +306,7 @@ export function parseWithTrivia(source: string, firstId: int): Result<#[
     ternaryIds: [],
     collector: createCollector(true),
     typeNames: [],
+    knownTypes: [],
     facts: createEmptyFacts(),
     resultFunction: false,
     statementStart: 0 - 1,
@@ -3540,7 +3553,7 @@ function parsePostfix(mutable parser: Parser, first: Expr, startIndex: int): Exp
       // `Name { field: value }` is a struct literal, and
       // `Name<A, B> { ... }` is one with type arguments.
       if (expression is Expr.Ident(_, identPos, identName)) {
-        if (!startsUpper(identName)) {
+        if (!startsUpper(identName) && !isKnownType(parser, identName)) {
           return expression
         }
         let typeArguments: Array<TypeExpr> = []
@@ -3711,11 +3724,23 @@ function isConstantArgumentToken(parser: Parser, offset: int): bool {
     peekToken(parser, offset + 1).kind == TokenKind.TokInt
 }
 
+function isKnownType(parser: Parser, name: string): bool {
+  for (const typeName of Arrays.values(parser.knownTypes)) {
+    if (typeName == name) {
+      return true
+    }
+  }
+  return false
+}
+
 function isTypeNameAhead(parser: Parser, name: string): bool {
   for (const typeName of Arrays.values(parser.typeNames)) {
     if (typeName == name) {
       return true
     }
+  }
+  if (isKnownType(parser, name)) {
+    return true
   }
   if (isPrimitiveTypeName(name)) {
     return true
@@ -4401,6 +4426,7 @@ function splitTemplate(mutable parser: Parser, token: Token, tagged: bool): Temp
         resultFunction: false,
         statementStart: 0 - 1,
         typeNames: [],
+        knownTypes: copy(parser.knownTypes),
       }
       const expression = parseExpr(mutable innerParser)
       parser.nextId = innerParser.nextId

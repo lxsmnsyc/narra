@@ -1,7 +1,7 @@
 ---
 id: batch-27
 title: "Batch 27: http bodies and forms at Fetch parity"
-status: active
+status: done
 priority: could
 type: story
 story:
@@ -18,7 +18,7 @@ spike: false
 hypothesis:
 verify: sh scripts/test.sh
 exclusive: []
-fulfilled_by:
+fulfilled_by: PR #160
 gate: false
 added: 2026-11-26
 spent:

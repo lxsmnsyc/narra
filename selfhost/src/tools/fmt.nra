@@ -41,6 +41,7 @@ import {
   TypeExpr,
   Param,
   FuncDecl,
+  TestDecl,
   ExternBlock,
   Attribute,
   ConstDecl,
@@ -86,6 +87,8 @@ import {
   getCommentStartBefore,
   getLeadingBefore,
   removeComments,
+  takeHeaderComments,
+  moveEmptyParenthesesComments,
 } from "narrac/tools/fmtprinter"
 import * as Sets from "std/set"
 import { Set } from "std/set"
@@ -660,20 +663,42 @@ function printDeclaration(printer: Printer, declaration: Decl): Doc from printer
   return match (declaration) {
     Decl.Func(inner) => Docs.concat([
       printAttributes(printer, inner),
-      printFunction(printer, inner),
+      printFunctionWithHeader(printer, inner),
     ])
     Decl.Const(inner) => printConst(printer, inner)
     Decl.Struct(inner) => printStruct(printer, inner)
     Decl.Enum(inner) => printEnum(printer, inner)
     Decl.Distinct(inner) => printDistinct(printer, inner)
     Decl.Alias(inner) => printAlias(printer, inner)
-    Decl.Test(inner) => Docs.concat([
-      text(`test ${quoteString(inner.name)} `),
-      printBlock(printer, inner.body),
-    ])
+    Decl.Test(inner) => printTest(printer, inner)
     Decl.Trait(inner) => printTrait(printer, inner)
     Decl.Impl(inner) => printImpl(printer, inner)
   }
+}
+
+function printTest(printer: Printer, declaration: TestDecl): Doc from printer uses alloc {
+  const header = takeHeaderComments(printer, declaration.pos, ["test"])
+  return Docs.concat([
+    header.document,
+    text(`test ${quoteString(declaration.name)} `),
+    printBlock(header.printer, declaration.body),
+  ])
+}
+
+function printFunctionWithHeader(
+  printer: Printer,
+  declaration: FuncDecl,
+): Doc from printer uses alloc {
+  const header = takeHeaderComments(printer, declaration.pos, ["export", "async", "function"])
+  let inner = header.printer
+  if (Arrays.length(declaration.parameters) == 0) {
+    inner = moveEmptyParenthesesComments(
+      header.printer,
+      header.nameOffset,
+      getPosKey("d", declaration.pos),
+    )
+  }
+  return Docs.concat([header.document, printFunction(inner, declaration)])
 }
 
 function printAttributes(printer: Printer, declaration: FuncDecl): Doc uses alloc {
@@ -1039,7 +1064,10 @@ function printMembers(
   for (const member of Arrays.values(functions)) {
     const key = getPosKey("d", member.pos)
     Arrays.push(mutable keys, key)
-    const printed = Docs.concat([printAttributes(printer, member), printFunction(printer, member)])
+    const printed = Docs.concat([
+      printAttributes(printer, member),
+      printFunctionWithHeader(printer, member),
+    ])
     Arrays.push(mutable documents, withComments(printer, key, printed))
   }
   return printBraces(printer, anchor, keys, documents)

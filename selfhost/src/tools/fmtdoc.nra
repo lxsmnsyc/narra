@@ -377,6 +377,7 @@ struct Writer {
   atLineStart: bool
   lineIndent: int // levels of the current line
   column: int
+  hasLineComment: bool // the line holds a line comment, which runs to its end
 }
 
 function isBlank(byte: int): bool {
@@ -389,11 +390,18 @@ function writeText(mutable writer: Writer, value: string, options: Options) uses
   while (end > 0 && isBlank(Str.byteAt(value, end - 1))) {
     end--
   }
-  writer.column += Str.charCount(value)
   if (end == 0) {
+    writer.column += Str.charCount(value)
     writer.pending = `${writer.pending}${value}`
     return
   }
+  // Nothing can follow a line comment on its line: two comments that wait for the end of one line
+  // would merge into one.
+  if (writer.hasLineComment) {
+    const indent = writer.lineIndent
+    writeNewline(mutable writer, indent, options)
+  }
+  writer.column += Str.charCount(value)
   if (writer.atLineStart) {
     let indentation = repeatString(" ", writer.lineIndent * options.tabWidth)
     if (options.useTabs) {
@@ -406,6 +414,9 @@ function writeText(mutable writer: Writer, value: string, options: Options) uses
   Str.append(mutable writer.builder, held)
   Str.append(mutable writer.builder, substring(value, 0, end))
   writer.pending = Str.sliceFrom(value, end)
+  if (Str.startsWith(value, "//")) {
+    writer.hasLineComment = true
+  }
 }
 
 function writeNewline(mutable writer: Writer, indent: int, options: Options) uses alloc {
@@ -413,6 +424,7 @@ function writeNewline(mutable writer: Writer, indent: int, options: Options) use
   Str.append(mutable writer.builder, "\n")
   writer.atLineStart = true
   writer.lineIndent = indent
+  writer.hasLineComment = false
   writer.column = indent * options.tabWidth
 }
 
@@ -442,6 +454,7 @@ function printDocument(document: Doc, options: Options): string uses alloc {
     atLineStart: true,
     lineIndent: 0,
     column: 0,
+    hasLineComment: false,
   }
   // Set when a HardLine was printed in a flat group: the next group measures again.
   let needsRemeasure = false

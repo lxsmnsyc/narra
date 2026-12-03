@@ -35,7 +35,7 @@ import {
   Pattern,
   isTaggedArguments,
 } from "narrac/syntax/ast"
-import { getPosKey, getIdKey, getExprId, getPatternId } from "narrac/syntax/trivia"
+import { Placement, getPosKey, getIdKey, getExprId, getPatternId } from "narrac/syntax/trivia"
 import * as Sets from "std/set"
 import {
   Printer,
@@ -453,17 +453,26 @@ function printCall(
   if (isTaggedArguments(arguments)) {
     return printTaggedTemplate(printer, callId, callee, arguments[0].pos)
   }
-  // Comments inside the parentheses of an empty argument list stay there.
+  // Comments inside the parentheses stay there: in an empty list they dangle, else they lead the
+  // first argument.
   if (Arrays.length(arguments) == 0) {
     const adopted = adoptTrailingComments(
       printer,
       getIdKey(getExprId(callee)),
       getIdKey(callId),
       getOffset(printer.source, openPos),
+      Placement.Dangling,
     )
     return printCallParts(adopted, callId, openPos, callee, typeArguments, arguments)
   }
-  return printCallParts(printer, callId, openPos, callee, typeArguments, arguments)
+  const adopted = adoptTrailingComments(
+    printer,
+    getIdKey(getExprId(callee)),
+    getIdKey(getExprId(arguments[0].value)),
+    getOffset(printer.source, openPos),
+    Placement.Leading,
+  )
+  return printCallParts(adopted, callId, openPos, callee, typeArguments, arguments)
 }
 
 function printCallParts(
@@ -1418,10 +1427,13 @@ function printFunctionType(printer: Printer, type: TypeExpr): Document uses allo
       Arrays.push(mutable items, argument)
     }
   }
-  let parts: Array<Document> = [
-    printList(printer, "(", ")", items, [], false, true),
-    createText(" => "),
-  ]
+  let parameters = printList(printer, "(", ")", items, [], false, true)
+  // A comment in an empty parameter list is dangling on the type.
+  const anchor = getPosKey("t", type.pos)
+  if (Arrays.length(type.arguments) == 0 && hasDangling(printer, anchor)) {
+    parameters = printBracketed("(", printDangling(printer, anchor), ")")
+  }
+  let parts: Array<Document> = [parameters, createText(" => ")]
   if (type.result is Some(resultType)) {
     Arrays.push(mutable parts, printType(printer, resultType.value))
   }

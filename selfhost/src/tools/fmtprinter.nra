@@ -436,6 +436,223 @@ export function moveLineCommentsToTrailing(
   return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
 }
 
+function isNameByte(byte: int): bool {
+  return (byte >= 48 && byte <= 57) ||
+    (byte >= 65 && byte <= 90) ||
+    byte == 95 ||
+    (byte >= 97 && byte <= 122)
+}
+
+function isWhitespaceByte(byte: int): bool {
+  return byte == 32 || byte == 9 || byte == 10 || byte == 13
+}
+
+function skipTriviaForward(printer: Printer, offset: int): int {
+  const length = Str.length(printer.source)
+  let index = offset
+  while (index < length) {
+    const found = findFirstAtLeast(printer.commentStarts, index)
+    if (found < Arrays.length(printer.commentStarts) && printer.commentStarts[found] == index) {
+      index = printer.commentEnds[found]
+    } else if (isWhitespaceByte(Str.byteAt(printer.source, index))) {
+      index++
+    } else {
+      break
+    }
+  }
+  return index
+}
+
+function getWordAt(source: string, offset: int): string uses alloc {
+  const length = Str.length(source)
+  let end = offset
+  while (end < length && isNameByte(Str.byteAt(source, end))) {
+    end++
+  }
+  return substring(source, offset, end)
+}
+
+function getHeaderStart(printer: Printer, offset: int): int uses alloc {
+  // `export` and `async` come before the keyword the declaration's position names.
+  let start = offset
+  while (true) {
+    let index = start
+    while (index > 0) {
+      const commentStart = getCommentStartBefore(printer, index)
+      if (commentStart >= 0) {
+        index = commentStart
+      } else if (isWhitespaceByte(Str.byteAt(printer.source, index - 1))) {
+        index--
+      } else {
+        break
+      }
+    }
+    let wordStart = index
+    while (wordStart > 0 && isNameByte(Str.byteAt(printer.source, wordStart - 1))) {
+      wordStart--
+    }
+    const word = substring(printer.source, wordStart, index)
+    if (word == "export" || word == "async") {
+      start = wordStart
+    } else {
+      break
+    }
+  }
+  return start
+}
+
+function getHeaderEnd(printer: Printer, start: int, keywords: Array<string>): int uses alloc {
+  let index = skipTriviaForward(printer, start)
+  while (true) {
+    const word = getWordAt(printer.source, index)
+    let isKeyword = false
+    for (const keyword of Arrays.values(keywords)) {
+      if (word == keyword) {
+        isKeyword = true
+      }
+    }
+    if (isKeyword) {
+      index = skipTriviaForward(printer, index + Str.length(word))
+    } else if (Str.length(printer.source) > index && Str.byteAt(printer.source, index) == 42) {
+      index = skipTriviaForward(printer, index + 1)
+    } else {
+      break
+    }
+  }
+  return index
+}
+
+export struct HeaderComments {
+  printer: Printer
+  document: Doc
+  nameOffset: int // where the name starts, -1 when no comment was looked at
+}
+
+export function takeHeaderComments(
+  printer: Printer,
+  pos: Pos,
+  keywords: Array<string>,
+): HeaderComments from printer uses alloc {
+  // A comment between the keywords of a declaration and its name has no place there; when one is a
+  // line comment, all of them move to lines above the declaration.
+  if (Arrays.length(printer.commentStarts) == 0) {
+    return HeaderComments {
+      printer,
+      document: Docs.concat([]),
+      nameOffset: -1,
+    }
+  }
+  const start = getHeaderStart(printer, getPrinterOffset(printer, pos))
+  const end = getHeaderEnd(printer, start, keywords)
+  let taken: Array<int> = []
+  let hasLine = false
+  let index = findFirstAtLeast(printer.commentStarts, start)
+  while (index < Arrays.length(printer.commentStarts) && printer.commentStarts[index] < end) {
+    Arrays.push(mutable taken, index)
+    if (printer.trivia.comments[index].kind is CommentKind.Line) {
+      hasLine = true
+    }
+    index++
+  }
+  if (!hasLine) {
+    return HeaderComments {
+      printer,
+      document: Docs.concat([]),
+      nameOffset: end,
+    }
+  }
+  let parts: Array<Doc> = []
+  for (const comment of Arrays.values(taken)) {
+    Arrays.push(mutable parts, printComment(printer.trivia.comments[comment]))
+    Arrays.push(mutable parts, Doc.HardLine)
+  }
+  return HeaderComments {
+    printer: removeCommentsEverywhere(printer, taken),
+    document: Docs.concat(parts),
+    nameOffset: end,
+  }
+}
+
+export function moveEmptyParenthesesComments(
+  printer: Printer,
+  nameOffset: int,
+  anchor: string,
+): Printer from printer uses alloc {
+  // The comments between the name and the `)` of an empty parameter list dangle on the function,
+  // wherever the attachment put them (after an attribute, they trail it).
+  if (nameOffset < 0 || Arrays.length(printer.commentStarts) == 0) {
+    return Printer { ...printer }
+  }
+  const length = Str.length(printer.source)
+  let index = nameOffset
+  while (index < length && isNameByte(Str.byteAt(printer.source, index))) {
+    index++
+  }
+  // The opening parenthesis follows the name and any type parameters.
+  while (index < length) {
+    const found = findFirstAtLeast(printer.commentStarts, index)
+    if (found < Arrays.length(printer.commentStarts) && printer.commentStarts[found] == index) {
+      index = printer.commentEnds[found]
+    } else if (Str.byteAt(printer.source, index) == 40) {
+      break
+    } else {
+      index++
+    }
+  }
+  const closer = skipTriviaForward(printer, index + 1)
+  if (closer >= length || Str.byteAt(printer.source, closer) != 41) {
+    return Printer { ...printer }
+  }
+  let taken: Array<int> = []
+  let first = findFirstAtLeast(printer.commentStarts, nameOffset)
+  while (first < Arrays.length(printer.commentStarts) && printer.commentStarts[first] < closer) {
+    Arrays.push(mutable taken, first)
+    first++
+  }
+  if (Arrays.length(taken) == 0) {
+    return Printer { ...printer }
+  }
+  const cleared = removeCommentsEverywhere(printer, taken)
+  let attached: Map<string, Array<Attached>> = Map {}
+  for (const key of Arrays.values(Maps.keys(cleared.trivia.attached))) {
+    attached[key] = getAttached(cleared, key)
+  }
+  let dangling: Array<Attached> = []
+  for (const comment of Arrays.values(taken)) {
+    Arrays.push(mutable dangling, Attached { comment, placement: Placement.Dangling })
+  }
+  if (attached[anchor] is Some(existing)) {
+    for (const item of Arrays.values(existing)) {
+      Arrays.push(mutable dangling, item)
+    }
+  }
+  attached[anchor] = dangling
+  return Printer { ...cleared, trivia: Trivia { ...cleared.trivia, attached } }
+}
+
+export function removeCommentsEverywhere(
+  printer: Printer,
+  removed: Array<int>,
+): Printer from printer uses alloc {
+  let attached: Map<string, Array<Attached>> = Map {}
+  for (const key of Arrays.values(Maps.keys(printer.trivia.attached))) {
+    let kept: Array<Attached> = []
+    for (const item of Arrays.values(getAttached(printer, key))) {
+      let isRemoved = false
+      for (const index of Arrays.values(removed)) {
+        if (index == item.comment) {
+          isRemoved = true
+        }
+      }
+      if (!isRemoved) {
+        Arrays.push(mutable kept, item)
+      }
+    }
+    attached[key] = kept
+  }
+  return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
+}
+
 function printComment(comment: Comment): Doc uses alloc {
   return Docs.text(trimEnd(comment.text))
 }
@@ -491,8 +708,20 @@ export function withComments(
       Arrays.push(mutable parts, Doc.LineSuffix(Docs.concat(lines)))
       Arrays.push(mutable parts, Doc.BreakParent)
     } else if (comment.kind is CommentKind.Block) {
-      Arrays.push(mutable parts, Docs.text(" "))
-      Arrays.push(mutable parts, printComment(comment))
+      // At the end of a statement's line, a block comment waits behind the line comments that
+      // came out of the statement, to keep the order of the comments.
+      if (
+        substring(anchor, 0, 1) == "s" &&
+          isNewlineAfter(printer.source, getOffset(printer.source, comment.end))
+      ) {
+        Arrays.push(
+          mutable parts,
+          Doc.LineSuffix(Docs.concat([Docs.text(" "), printComment(comment)])),
+        )
+      } else {
+        Arrays.push(mutable parts, Docs.text(" "))
+        Arrays.push(mutable parts, printComment(comment))
+      }
     } else {
       Arrays.push(
         mutable parts,
@@ -570,31 +799,46 @@ export function adoptTrailingComments(
   fromAnchor: string,
   toAnchor: string,
   offset: int,
+  placement: Placement,
 ): Printer from printer uses alloc {
-  // The trailing comments of one node that start at or after offset become dangling comments of
-  // another.
+  // The trailing comments of one node that start at or after offset become comments of another,
+  // dangling or leading.
   let attached: Map<string, Array<Attached>> = Map {}
   for (const key of Arrays.values(Maps.keys(printer.trivia.attached))) {
     attached[key] = getAttached(printer, key)
   }
   let kept: Array<Attached> = []
   let adopted: Array<Attached> = []
-  if (attached[toAnchor] is Some(existing)) {
-    adopted = copy(existing)
-  }
   for (const item of Arrays.values(getAttached(printer, fromAnchor))) {
     const comment = printer.trivia.comments[item.comment]
     if (item.placement is Placement.Trailing && getOffset(printer.source, comment.pos) >= offset) {
-      Arrays.push(mutable adopted, Attached {
-        comment: item.comment,
-        placement: Placement.Dangling,
-      })
+      Arrays.push(mutable adopted, Attached { comment: item.comment, placement })
     } else {
       Arrays.push(mutable kept, item)
     }
   }
+  if (Arrays.length(adopted) == 0) {
+    return Printer { ...printer }
+  }
+  // The target keeps its comments in source order.
+  let combined: Array<Attached> = []
+  if (attached[toAnchor] is Some(existing)) {
+    combined = copy(existing)
+  }
+  for (const item of Arrays.values(adopted)) {
+    Arrays.push(mutable combined, item)
+  }
+  for (let index = 1; index < Arrays.length(combined); index++) {
+    let position = index
+    while (position > 0 && combined[position - 1].comment > combined[position].comment) {
+      const earlier = copy(combined[position - 1])
+      combined[position - 1] = copy(combined[position])
+      combined[position] = earlier
+      position--
+    }
+  }
   attached[fromAnchor] = kept
-  attached[toAnchor] = adopted
+  attached[toAnchor] = combined
   return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
 }
 

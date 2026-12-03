@@ -47,6 +47,8 @@ The branch `feat/batch-28` starts from `main` at 2a16a160. Worktree `../narra-ba
 - test-check-no-panic
 - test-differential
 - test-std-models
+- fmt-comment-drops-a
+- fmt-comment-drops-b
 
 ## Acceptance
 

@@ -41,6 +41,7 @@ import {
   Printer,
   withComments,
   printDangling,
+  moveDanglingToEdges,
   printBracketed,
   hoistTrailingComments,
   hasTrailingLineCommentBefore,
@@ -931,7 +932,13 @@ function printIfValue(printer: Printer, block: Block): Document from printer use
       Arrays.push(mutable parts, printBracketed("(", printExpression(printer, condition), ")"))
       Arrays.push(mutable parts, createText(" "))
       Arrays.push(mutable parts, printBranch(printer, getReturnedValue(thenBlock)))
-      Arrays.push(mutable parts, createText(" else "))
+      // A line comment after the block ends its line: `else` starts the next one.
+      if (hasTrailingLineCommentBefore(printer, getPosKey("b", thenBlock.pos), 2147483647)) {
+        Arrays.push(mutable parts, Document.HardLine)
+        Arrays.push(mutable parts, createText("else "))
+      } else {
+        Arrays.push(mutable parts, createText(" else "))
+      }
       const elseValue = getReturnedValue(elseBlock)
       let continues = false
       if (elseValue is Expr.BlockExpr(_, _, elseInner)) {
@@ -1252,8 +1259,21 @@ function printArrow(
 // ---- Patterns
 
 export function printPattern(printer: Printer, pattern: Pattern): Document from printer uses alloc {
-  const id = getPatternId(pattern)
-  return withComments(printer, getIdKey(id), printPatternBody(printer, pattern))
+  const key = getIdKey(getPatternId(pattern))
+  // A comment inside a pattern that has no parts of its own goes to its edges.
+  if (isLeafPattern(pattern) && hasDangling(printer, key)) {
+    const edged = moveDanglingToEdges(printer, key)
+    return withComments(edged, key, printPatternBody(edged, pattern))
+  }
+  return withComments(printer, key, printPatternBody(printer, pattern))
+}
+
+function isLeafPattern(pattern: Pattern): bool {
+  return match (pattern) {
+    Pattern.PatWildcard(_, _) | Pattern.PatName(_, _, _) => true
+    Pattern.PatCtor(_, _, _, _, _, bare) => bare
+    _ => false
+  }
 }
 
 function printPatternList(

@@ -88,6 +88,9 @@ export struct Collector {
   // keys of the conditionals that `return c ? a : b` turns into an if: they
   // have no printer of their own, so their parentheses stay in their range
   convertedKeys: Set<string>
+  // the anchor of the `if` that replaced each of those conditionals (`w` and the position of its
+  // `?`), where the comments of the conditional go
+  convertedAnchors: Map<string, string>
   // keys of expressions that the parser read first and then turned into a larger node (the name of
   // a struct or map literal): they have no printer of their own, so they take no comments
   droppedKeys: Set<string>
@@ -101,6 +104,7 @@ export function createCollector(enabled: bool): Collector uses alloc {
     parenthesized: Sets.create(),
     insideParens: Map {},
     convertedKeys: Sets.create(),
+    convertedAnchors: Map {},
     droppedKeys: Sets.create(),
   }
 }
@@ -509,6 +513,7 @@ function attachComments(
   inner: Array<NodeRecord>,
 ): Map<string, Array<Attached>> uses alloc {
   let attached: Map<string, Array<Attached>> = Map {}
+  let previousLeading = ""
   for (const commentIndex of Ranges.upTo(Arrays.length(comments))) {
     const comment = comments[commentIndex]
     // descend to the deepest node that contains the comment
@@ -560,7 +565,10 @@ function attachComments(
         addAttached(mutable attached, scopeKey, commentIndex, Placement.Dangling)
       }
     } else if (endsLineAfterComments(lines, comments, commentIndex)) {
-      if (preceding != "") {
+      // After a comment that leads the next node, this one leads it too, to keep the order.
+      if (following != "" && following == previousLeading) {
+        addAttached(mutable attached, following, commentIndex, Placement.Leading)
+      } else if (preceding != "") {
         addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
       } else if (following != "") {
         addAttached(mutable attached, following, commentIndex, Placement.Leading)
@@ -578,6 +586,16 @@ function attachComments(
         addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
       } else {
         addAttached(mutable attached, scopeKey, commentIndex, Placement.Dangling)
+      }
+    }
+    // Remember the node this comment leads, if any.
+    previousLeading = ""
+    if (following != "") {
+      if (attached[following] is Some(list)) {
+        const last = list[Arrays.length(list) - 1]
+        if (last.comment == commentIndex && last.placement is Placement.Leading) {
+          previousLeading = following
+        }
       }
     }
   }
@@ -678,7 +696,16 @@ export function buildTrivia(
   }
   const tree = buildTree(records)
   const inner = getInnerRanges(records, tree, collector.insideParens, collector.convertedKeys)
-  const attached = attachComments(records, tree, comments, lines, inner)
+  let attached = attachComments(records, tree, comments, lines, inner)
+  // The comments of a returned conditional follow the `if` that replaced it.
+  for (const key of Arrays.values(Maps.keys(collector.convertedAnchors))) {
+    if (collector.convertedAnchors[key] is Some(anchor)) {
+      if (attached[key] is Some(moved)) {
+        attached[anchor] = copy(moved)
+        attached[key] = []
+      }
+    }
+  }
   const blank = findBlankLines(records, tree, attached, comments, lines)
   let ends: Map<string, Pos> = Map {}
   for (const record of Arrays.values(records)) {

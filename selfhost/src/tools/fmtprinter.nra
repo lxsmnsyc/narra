@@ -533,8 +533,8 @@ export function takeHeaderComments(
   pos: Pos,
   keywords: Array<string>,
 ): HeaderComments from printer uses alloc {
-  // A comment between the keywords of a declaration and its name has no place there; when one is a
-  // line comment, all of them move to lines above the declaration.
+  // A comment between the keywords of a declaration and its name has no place there: they move to
+  // lines above the declaration.
   if (Arrays.length(printer.commentStarts) == 0) {
     return HeaderComments {
       printer,
@@ -545,16 +545,12 @@ export function takeHeaderComments(
   const start = getHeaderStart(printer, getPrinterOffset(printer, pos))
   const end = getHeaderEnd(printer, start, keywords)
   let taken: Array<int> = []
-  let hasLine = false
   let index = findFirstAtLeast(printer.commentStarts, start)
   while (index < Arrays.length(printer.commentStarts) && printer.commentStarts[index] < end) {
     Arrays.push(mutable taken, index)
-    if (printer.trivia.comments[index].kind is CommentKind.Line) {
-      hasLine = true
-    }
     index++
   }
-  if (!hasLine) {
+  if (Arrays.length(taken) == 0) {
     return HeaderComments {
       printer,
       document: Docs.concat([]),
@@ -694,12 +690,18 @@ export function withComments(
   Arrays.push(mutable parts, printLeadingComments(printer, anchor))
   Arrays.push(mutable parts, document)
   // Trailing comments: a line comment waits for the end of the line.
+  let afterLineComment = false
   for (const attached of Arrays.values(attachedList)) {
     if (!(attached.placement is Placement.Trailing)) {
       continue
     }
     const comment = printer.trivia.comments[attached.comment]
-    if (comment.ownLine) {
+    // Nothing may share a line with a line comment, so what follows one starts a line.
+    const startsLine = comment.ownLine || afterLineComment
+    if (!(comment.kind is CommentKind.Block)) {
+      afterLineComment = true
+    }
+    if (startsLine) {
       let lines: Array<Doc> = [Doc.HardLine]
       if (hasBlank(printer, getCommentKey(attached.comment))) {
         Arrays.push(mutable lines, Doc.HardLine)
@@ -863,6 +865,56 @@ export function printDangling(printer: Printer, anchor: string): Doc uses alloc 
     }
   }
   return Docs.concat(parts)
+}
+
+export function moveDanglingToEdges(
+  printer: Printer,
+  anchor: string,
+): Printer from printer uses alloc {
+  // For a node that has no room inside: block comments lead it and line comments trail it, which is
+  // how they attach when the output is read again. After a line comment, the rest trails.
+  let attached: Map<string, Array<Attached>> = Map {}
+  for (const key of Arrays.values(Maps.keys(printer.trivia.attached))) {
+    if (key != anchor) {
+      attached[key] = getAttached(printer, key)
+      continue
+    }
+    let moved: Array<Attached> = []
+    let afterLine = false
+    for (const item of Arrays.values(getAttached(printer, key))) {
+      if (!(item.placement is Placement.Dangling)) {
+        Arrays.push(mutable moved, item)
+        continue
+      }
+      let placement = Placement.Leading
+      if (afterLine) {
+        placement = Placement.Trailing
+      }
+      if (!(printer.trivia.comments[item.comment].kind is CommentKind.Block)) {
+        afterLine = true
+        placement = Placement.Trailing
+      }
+      Arrays.push(mutable moved, Attached { comment: item.comment, placement })
+    }
+    attached[key] = moved
+  }
+  return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
+}
+
+export function hasLineCommentBeforeLast(printer: Printer, anchor: string): bool uses alloc {
+  let seenLine = false
+  for (const attached of Arrays.values(getAttached(printer, anchor))) {
+    if (!(attached.placement is Placement.Dangling)) {
+      continue
+    }
+    if (seenLine) {
+      return true
+    }
+    if (!(printer.trivia.comments[attached.comment].kind is CommentKind.Block)) {
+      seenLine = true
+    }
+  }
+  return false
 }
 
 export function printDanglingBeside(printer: Printer, anchor: string): Doc uses alloc {

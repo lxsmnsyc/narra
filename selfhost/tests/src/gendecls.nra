@@ -266,30 +266,70 @@ function renderUse(declaration: GenDecl, index: int): string uses alloc {
   if (Arrays.length(declaration.traits) == 0) {
     parameter = "_value"
   }
-  let lines = [`function use${number}(${parameter}: ${declaration.name}): string {`]
+  // Each use is exported and returns text built from every value it computes, so a program with
+  // valid types checks clean and reaches the emitter.
+  let lines = [
+    `export function use${number}(${parameter}: ${declaration.name}): string uses alloc {`,
+  ]
+  if (Arrays.length(declaration.traits) == 0) {
+    Arrays.push(mutable lines, "  return \"\"")
+    Arrays.push(mutable lines, "}")
+    return Str.join(lines, "\n")
+  }
+  Arrays.push(mutable lines, "  let text = \"\"")
   if (hasDerive(declaration, "Show")) {
-    Arrays.push(mutable lines, "  const shown = Show.show(value)")
+    Arrays.push(mutable lines, "  text = `${text}${Show.show(value)}`")
   }
   if (hasDerive(declaration, "Shape")) {
     Arrays.push(mutable lines, "  const encoded = Shape.toValue(value)")
     Arrays.push(mutable lines, `  const decoded = Shape.fromValue<${declaration.name}>(encoded)`)
+    Arrays.push(mutable lines, "  if (decoded is Ok(_decodedValue)) {")
+    Arrays.push(mutable lines, "    text = `${text}decoded`")
+    Arrays.push(mutable lines, "  }")
   }
   if (hasDerive(declaration, "Ordered")) {
-    Arrays.push(mutable lines, "  const order = Ordered.compare(value, value)")
+    Arrays.push(mutable lines, "  text = `${text}${Show.show(Ordered.compare(value, value))}`")
   }
   if (hasDerive(declaration, "Hashable")) {
-    Arrays.push(mutable lines, "  const hash = Hash.of(value)")
+    Arrays.push(mutable lines, "  text = `${text}${Show.show(Hash.of(value))}`")
   }
   if (hasDerive(declaration, "Equatable")) {
-    Arrays.push(mutable lines, "  const same = value == value")
+    Arrays.push(mutable lines, "  if (value == value) {")
+    Arrays.push(mutable lines, "    text = `${text}same`")
+    Arrays.push(mutable lines, "  }")
   }
-  Arrays.push(mutable lines, "  return \"\"")
+  Arrays.push(mutable lines, "  return text")
   Arrays.push(mutable lines, "}")
   return Str.join(lines, "\n")
 }
 
+function renderImports(program: GenProgram): Array<string> uses alloc {
+  let imports: Array<string> = []
+  let usesShape = false
+  let usesHash = false
+  for (const declaration of Arrays.values(program.declarations)) {
+    if (hasDerive(declaration, "Shape")) {
+      usesShape = true
+    }
+    if (hasDerive(declaration, "Hashable")) {
+      usesHash = true
+    }
+  }
+  if (usesShape) {
+    Arrays.push(mutable imports, "import { Shape } from \"std/shape\"")
+  }
+  if (usesHash) {
+    Arrays.push(mutable imports, "import * as Hash from \"std/hash\"")
+  }
+  return imports
+}
+
 export function renderProgram(program: GenProgram): string uses alloc {
   let blocks: Array<string> = []
+  const imports = renderImports(program)
+  if (Arrays.length(imports) > 0) {
+    Arrays.push(mutable blocks, Str.join(imports, "\n"))
+  }
   for (const declaration of Arrays.values(program.declarations)) {
     Arrays.push(mutable blocks, renderDeclaration(declaration))
   }

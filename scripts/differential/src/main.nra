@@ -1,0 +1,167 @@
+// Runs two compilers on generated programs and reports the programs where they
+// disagree. scripts/differential.sh builds this package beside a copy of
+// selfhost/tests/src/gendecls.nra and starts it.
+//
+//   differential OLD_NARRAC NEW_NARRAC WORK_DIRECTORY FIRST_SEED COUNT
+//
+// Program n has the seed FIRST_SEED + n. Each program is written to
+// WORK_DIRECTORY/program.nra and both compilers run `check` and `emit` on that
+// one path, so diagnostics carry the same text. A difference is shrunk with the
+// generator's shrinker, then printed with its seed. Exit code: 0 when the
+// compilers agree on every program, 1 when one differs, 2 for a bad argument.
+import * as Arrays from "std/array"
+import * as Fs from "std/fs"
+import * as Int from "std/int"
+import * as Io from "std/io"
+import * as Process from "std/process"
+import * as Random from "std/random"
+import * as Ranges from "std/range"
+import * as Str from "std/string"
+import * as Generator from "differential/gendecls"
+import { GenProgram } from "differential/gendecls"
+
+const MAX_DECLARATIONS = 4
+const MAX_SHRINK_CHECKS = 150
+
+struct Run {
+  code: int
+  text: string
+}
+
+function runCompiler(narrac: string, command: string, path: string): Run uses io, alloc {
+  const ran = Process.run(narrac, [command, path])
+  if (ran is Err(message)) {
+    return Run { code: 127, text: message }
+  }
+  const #[code, output, errorOutput] = ran.value
+  return Run { code: code, text: `${output}\n--- stderr ---\n${errorOutput}` }
+}
+
+function splitLines(text: string): Array<string> uses alloc {
+  if (Str.split(text, "\n") is Some(lines)) {
+    return lines
+  }
+  return [text]
+}
+
+function firstDifference(oldText: string, newText: string): string uses alloc {
+  const oldLines = splitLines(oldText)
+  const newLines = splitLines(newText)
+  let index = 0
+  while (index < Arrays.length(oldLines) && index < Arrays.length(newLines)) {
+    if (oldLines[index] != newLines[index]) {
+      return `line ${Int.toString(index + 1)}:\n  old: ${oldLines[index]}\n  new: ${newLines[index]}`
+    }
+    index++
+  }
+  return `one output ends at line ${Int.toString(index)}`
+}
+
+function compareCommand(
+  oldNarrac: string,
+  newNarrac: string,
+  command: string,
+  path: string,
+): string uses io, alloc {
+  const before = runCompiler(oldNarrac, command, path)
+  const after = runCompiler(newNarrac, command, path)
+  if (before.code != after.code) {
+    return `${command}: exit code ${Int.toString(before.code)} (old) against ${Int.toString(after.code)} (new)\n${firstDifference(before.text, after.text)}`
+  }
+  if (before.text != after.text) {
+    return `${command}: same exit code ${Int.toString(before.code)}, different output, first at ${firstDifference(before.text, after.text)}`
+  }
+  if (command == "check" && before.code != 0) {
+    // A program that fails to check has no C to compare
+    return "stop"
+  }
+  return ""
+}
+
+function compareProgram(
+  oldNarrac: string,
+  newNarrac: string,
+  path: string,
+  program: GenProgram,
+): string uses io, alloc {
+  const written = Fs.writeText(path, Generator.renderProgram(program))
+  if (written is Err(message)) {
+    return `cannot write ${path}: ${message}`
+  }
+  const checked = compareCommand(oldNarrac, newNarrac, "check", path)
+  if (checked == "stop") {
+    return ""
+  }
+  if (checked != "") {
+    return checked
+  }
+  const emitted = compareCommand(oldNarrac, newNarrac, "emit", path)
+  if (emitted == "stop") {
+    return ""
+  }
+  return emitted
+}
+
+function describeKind(difference: string): string uses alloc {
+  // The command and the way it differs, so a shrink keeps the same kind
+  if (Str.indexOf(difference, ":") is Some(position)) {
+    if (Str.slice(difference, 0, position) is Some(kind)) {
+      return kind
+    }
+  }
+  return difference
+}
+
+export function run(arguments: Array<string>): int uses io, alloc {
+  if (Arrays.length(arguments) != 6) {
+    Io.writeError("usage: differential OLD_NARRAC NEW_NARRAC WORK_DIRECTORY FIRST_SEED COUNT\n")
+    return 2
+  }
+  const oldNarrac = arguments[1]
+  const newNarrac = arguments[2]
+  const work = arguments[3]
+  const first = Int.parse(arguments[4], 10)
+  const count = Int.parse(arguments[5], 10)
+  if (first is Err(message)) {
+    Io.writeError(`bad FIRST_SEED: ${message}\n`)
+    return 2
+  }
+  if (count is Err(message)) {
+    Io.writeError(`bad COUNT: ${message}\n`)
+    return 2
+  }
+  const created = Fs.createDirAll(work)
+  if (created is Err(message)) {
+    Io.writeError(`cannot create ${work}: ${message}\n`)
+    return 2
+  }
+  const path = `${work}/program.nra`
+  let differences = 0
+  for (const offset of Ranges.between(0, count.value)) {
+    const seed = first.value + offset
+    let random = Random.seeded(seed)
+    const program = Generator.generateProgram(mutable random, MAX_DECLARATIONS)
+    const difference = compareProgram(oldNarrac, newNarrac, path, program)
+    if (difference == "") {
+      continue
+    }
+    differences++
+    // Shrink while the same command still differs
+    const kind = describeKind(difference)
+    const stillDiffers = (candidate: GenProgram): bool => {
+      const again = compareProgram(oldNarrac, newNarrac, path, candidate)
+      return again != "" && describeKind(again) == kind
+    }
+    const smallest = Generator.shrinkProgram(program, stillDiffers, MAX_SHRINK_CHECKS)
+    const final = compareProgram(oldNarrac, newNarrac, path, smallest)
+    Io.write(`DIFFERENCE seed ${Int.toString(seed)}: ${difference}\n`)
+    Io.write(`smallest program found (${final}):\n${Generator.renderProgram(smallest)}\n`)
+  }
+  Io.write(
+    `generated: ${Int.toString(count.value)} programs, ${Int.toString(differences)} differences\n`,
+  )
+  if (differences > 0) {
+    return 1
+  }
+  return 0
+}

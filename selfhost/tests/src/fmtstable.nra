@@ -97,7 +97,7 @@ export function runCase(context: Context, testCase: TestCase): Result<bool, stri
     }
   }
   if (outcome is Ok(_)) {
-    outcome = checkFormatted(context, scratch, path)
+    outcome = checkFormatted(context, scratch, path, Path.basename(path), true)
   }
   Scratch.removeScratch(scratch)
   return outcome
@@ -113,10 +113,12 @@ struct CommandOutcome {
   output: string
 }
 
-function checkFormatted(
+export function checkFormatted(
   context: Context,
   scratch: Scratch.Scratch,
   path: string,
+  movingFile: string,
+  keepPlacement: bool,
 ): Result<bool, string> uses io, alloc {
   const read = Scratch.readFile(path)
   if (read is Err(message)) {
@@ -175,11 +177,10 @@ function checkFormatted(
   // The comments.
   const beforeTrivia = runDump(context, ["trivia", path])
   const afterTrivia = runDump(context, ["trivia", formattedPath])
-  const baseName = Path.basename(path)
   const comments = Common.compareText(
     "comments",
-    listComments(beforeTrivia.output, baseName),
-    listComments(afterTrivia.output, baseName),
+    listComments(beforeTrivia.output, movingFile, keepPlacement),
+    listComments(afterTrivia.output, movingFile, keepPlacement),
   )
   if (comments is Err(message)) {
     return Err(message)
@@ -278,7 +279,7 @@ function keepTokens(dump: string): string uses alloc {
   return Str.build(kept)
 }
 
-function stripPositions(dump: string): string uses alloc {
+export function stripPositions(dump: string): string uses alloc {
   let result = Str.builder()
   for (const line of Arrays.values(splitString(dump, "\n"))) {
     Str.append(mutable result, stripLine(line))
@@ -425,7 +426,7 @@ function isMoving(file: string, number: int, text: string): bool {
   return false
 }
 
-function listComments(dump: string, file: string): string uses alloc {
+function listComments(dump: string, file: string, keepPlacement: bool): string uses alloc {
   let texts: Array<string> = []
   // attached[number] is "kind placement".
   let attached: Array<string> = []
@@ -454,7 +455,7 @@ function listComments(dump: string, file: string): string uses alloc {
   for (const entry of Arrays.entries(texts)) {
     const #[index, text] = entry
     Str.append(mutable result, text)
-    if (!isMoving(file, index, text)) {
+    if (keepPlacement && !isMoving(file, index, text)) {
       let place = ""
       if (index < Arrays.length(attached)) {
         place = attached[index]

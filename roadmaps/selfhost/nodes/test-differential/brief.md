@@ -1,7 +1,7 @@
 ---
 id: test-differential
 title: "A kept differential runner: old against new compiler on generated programs"
-status: active
+status: done
 priority: should
 type: test
 story: batch-28

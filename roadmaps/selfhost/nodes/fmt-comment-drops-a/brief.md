@@ -1,7 +1,7 @@
 ---
 id: fmt-comment-drops-a
 title: "fmt keeps comments after declaration keywords, inside parentheses and in empty function types"
-status: todo
+status: active
 priority: should
 type: fix
 story: batch-28

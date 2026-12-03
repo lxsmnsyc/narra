@@ -1,7 +1,7 @@
 ---
 id: test-check-no-panic
 title: "Generated declarations never make narrac check panic"
-status: active
+status: done
 priority: should
 type: test
 story: batch-28

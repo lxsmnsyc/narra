@@ -1,7 +1,7 @@
 ---
 id: test-fmt-comment-gaps
 title: "fmt-stable over comments put in every token gap"
-status: active
+status: done
 priority: should
 type: test
 story: batch-28

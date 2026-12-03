@@ -1,7 +1,7 @@
 ---
 id: batch-28
 title: "Batch 28: generated inputs for the compiler's own invariants"
-status: todo
+status: active
 priority: should
 type: story
 story: 

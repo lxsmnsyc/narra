@@ -1,7 +1,7 @@
 ---
 id: test-apply-fix-oracle
 title: "apply-fix: every offered fix removes its diagnostic and is not offered again"
-status: todo
+status: active
 priority: should
 type: test
 story: batch-28

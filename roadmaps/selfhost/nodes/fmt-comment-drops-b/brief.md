@@ -1,7 +1,7 @@
 ---
 id: fmt-comment-drops-b
 title: "fmt keeps comments in import clauses, before match and ternary, and between arguments"
-status: todo
+status: active
 priority: should
 type: fix
 story: batch-28
@@ -44,6 +44,10 @@ fmt drops these comments. Fix groups:
 - G2 (11): a line comment inside an `import`, `from` or `extern` clause (`comment_import.nra 2:10 line`).
 - G6 (7): a comment before a token that has no gap holder: `match`, ternary, or-pattern, `{` (`stmt_ternary.nra 2:10 block`).
 - G8 (7): a line comment after a comma or between arguments, or near `else`/`else if` (`comment_else.nra 15:8 line`).
+
+Also, from the fmt-comment-drops-a review: a lone block comment in a declaration header (`export /* c */ function f() {}`) prints after the parameters (`export function f() /* c */ {}`). Keep it before `function`, as oxfmt does, or move it above the declaration like header line comments.
+
+fmt-comment-drops-a fixed some G2 and G8 entries already (see its outcome); work from the `KNOWN_FAILURES` list as it stands.
 
 ## Context
 

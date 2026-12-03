@@ -1,7 +1,7 @@
 ---
 id: fmt-comment-drops-b
 title: "fmt keeps comments in import clauses, before match and ternary, and between arguments"
-status: active
+status: done
 priority: should
 type: fix
 story: batch-28

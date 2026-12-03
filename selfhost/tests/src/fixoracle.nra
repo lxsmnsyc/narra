@@ -1,0 +1,344 @@
+// The fix-oracle suite: every fix that `check --json` offers, on every sample that has
+// diagnostics, is held to one oracle.
+//   errors/NAME     testdata/errors/NAME.nra
+//   habits/NAME     testdata/habits/NAME.nra
+//   diagnostics/NAME  testdata/diagnostics/NAME.nra
+//   packages/NAME   the package folder testdata/packages/errors/NAME
+//   known-failures  every KNOWN_FAILURES entry names a case that exists
+// For each diagnostic with fixes, and each fix, `apply-fix --diagnostic D --fix F` must give
+// a file that parses, in which the diagnostic (same code and message) occurs fewer times,
+// in which the diagnostics with that code and message offer the fix title fewer times, and in
+// which no other diagnostic occurs more often than before.
+// A diagnostic is compared by code and message; the messages name the identifiers, so this
+// stands in for mapping places through the edit.
+// KNOWN_FAILURES lists the fixes that break the oracle today. An entry that no longer
+// matches a failure fails the suite.
+import { splitString } from "testrunner/textops"
+import * as Arrays from "std/array"
+import * as Fs from "std/fs"
+import * as Int from "std/int"
+import * as Json from "std/json"
+import * as Path from "std/path"
+import * as Ranges from "std/range"
+import * as Str from "std/string"
+import * as Common from "testrunner/context"
+import { Context, TestCase } from "testrunner/context"
+import * as Files from "testrunner/files"
+import * as Scratch from "testrunner/scratch"
+import * as Shell from "testrunner/shell"
+import { Shape } from "std/shape"
+
+// Diagnostics that the checker reports only once nothing else is wrong. A fix that removes
+// the error before them shows them for the first time; that is not a new diagnostic, but
+// only when the file had another error that hid them.
+const LATE_CODES = ["E0921", "E0922", "E0946", "E0947", "E1510"]
+
+// One fix that breaks the oracle today: the case, the code of the diagnostic, the title of
+// the fix, the text its failure must contain, and why the failure is not the fix's fault.
+struct KnownFailure {
+  name: string
+  code: string
+  title: string
+  message: string
+  reason: string
+}
+
+const KNOWN_FAILURES = [
+  KnownFailure {
+    name: "errors/prelude_value.nra",
+    code: "E0908",
+    title: "import std/array",
+    message: "a new diagnostic appears: E1013",
+    reason: "the fix is a correct partial step: the program still uses `Arrays.length` as a value, which the missing import hid and no fix can change",
+  },
+  KnownFailure {
+    name: "diagnostics/ts_number.nra",
+    code: "E0113",
+    title: "use f64",
+    message: "a new diagnostic appears: E0119: expected f64, found int",
+    reason: "the fix is a correct partial step: the type name is replaced, and the call `double(1)` still passes an int, which only the author can turn into a float",
+  },
+]
+
+struct FixRecord derives Shape {
+  title: string
+}
+
+struct Report derives Shape {
+  code: string
+  message: string
+  file: string
+  fixes: Array<FixRecord>
+}
+
+export function collectCases(context: Context): Array<TestCase> uses io, alloc {
+  let cases: Array<TestCase> = []
+  for (const group of Arrays.values(["errors", "habits", "diagnostics"])) {
+    const folder = Path.join(context.testdata, group)
+    for (const path of Arrays.values(Files.listPaths(folder, ".nra"))) {
+      addCase(mutable cases, `${group}/${Path.basename(path)}`, path, "file")
+    }
+  }
+  const packageErrors = Path.join(Path.join(context.testdata, "packages"), "errors")
+  for (const path of Arrays.values(Files.listPaths(packageErrors, ""))) {
+    addCase(mutable cases, `packages/${Path.basename(path)}`, path, "package")
+  }
+  addCase(mutable cases, "known-failures", "", "known")
+  return cases
+}
+
+function addCase(
+  mutable cases: Array<TestCase>,
+  name: string,
+  path: string,
+  variant: string,
+) uses alloc {
+  Arrays.push(mutable cases, TestCase {
+    suite: "fix-oracle",
+    name: name,
+    path: path,
+    variant: variant,
+  })
+}
+
+export function runCase(context: Context, testCase: TestCase): Result<bool, string> uses io, alloc {
+  if (testCase.variant == "known") {
+    return checkKnownFailures(context)
+  }
+  const made = Scratch.makeScratch()
+  if (made is Err(message)) {
+    return Err(message)
+  }
+  const scratch = made.value
+  const outcome = checkSample(context, scratch, testCase)
+  Scratch.removeScratch(scratch)
+  return outcome
+}
+
+function checkKnownFailures(context: Context): Result<bool, string> uses io, alloc {
+  const cases = collectCases(context)
+  for (const known of Arrays.values(KNOWN_FAILURES)) {
+    let found = false
+    for (const testCase of Arrays.values(cases)) {
+      if (testCase.name == known.name) {
+        found = true
+      }
+    }
+    if (!found) {
+      return Err(`a known failure names a case that does not exist: ${known.name}`)
+    }
+  }
+  return Ok(true)
+}
+
+function checkSample(
+  context: Context,
+  scratch: Scratch.Scratch,
+  testCase: TestCase,
+): Result<bool, string> uses io, alloc {
+  // Work on a copy, so the fixed text can be written over the sample and put back.
+  const copy = Path.join(scratch.work, Path.basename(testCase.path))
+  const copied = Shell.runScript("cp -R \"$1\" \"$2\"", [testCase.path, copy])
+  if (copied.code != 0) {
+    return Err(`cannot copy the sample: ${Common.describeRun(copied)}`)
+  }
+  const before = readReports(context, scratch.work, Path.basename(copy))
+  if (before is Err(message)) {
+    return Err(message)
+  }
+  let fixable = 0
+  let ran = 0
+  let matched: Array<string> = []
+  for (const position of Ranges.between(0, Arrays.length(before.value))) {
+    const report = before.value[position]
+    for (const fix of Ranges.between(0, Arrays.length(report.fixes))) {
+      fixable++
+      const title = report.fixes[fix].title
+      const checked = checkFix(context, scratch, testCase, copy, before.value, position, fix)
+      if (checked is Err(message)) {
+        const known = findKnownFailure(testCase.name, report.code, title, message)
+        if (known is None) {
+          return Err(
+            `${report.code} (diagnostic ${Int.toString(position)}, fix ${Int.toString(fix)}, "${title}"): ${message}`,
+          )
+        }
+        Arrays.push(mutable matched, `${report.code} ${title}`)
+        ran++
+      } else if (checked.value) {
+        ran++
+      }
+    }
+  }
+  if (fixable > 0 && ran == 0) {
+    return Err(
+      `${Int.toString(fixable)} fixes offered and none ran: every one is in a dependency file`,
+    )
+  }
+  for (const known of Arrays.values(KNOWN_FAILURES)) {
+    if (known.name == testCase.name && !Arrays.contains(matched, `${known.code} ${known.title}`)) {
+      return Err(`the known failure no longer fails, remove it: ${known.code} "${known.title}"`)
+    }
+  }
+  return Ok(true)
+}
+
+function findKnownFailure(
+  name: string,
+  code: string,
+  title: string,
+  message: string,
+): Option<string> uses alloc {
+  for (const known of Arrays.values(KNOWN_FAILURES)) {
+    if (
+      known.name == name &&
+        known.code == code &&
+        known.title == title &&
+        Str.contains(message, known.message)
+    ) {
+      return Some(known.reason)
+    }
+  }
+  return None
+}
+
+function checkFix(
+  context: Context,
+  scratch: Scratch.Scratch,
+  testCase: TestCase,
+  copy: string,
+  before: Array<Report>,
+  position: int,
+  fix: int,
+): Result<bool, string> uses io, alloc {
+  const report = before[position]
+  let targetPath = copy
+  // Ok(false) below: the fix is in a file this sample does not hold.
+  if (testCase.variant == "package") {
+    targetPath = Path.join(copy, report.file)
+    // A diagnostic in a dependency has no file here to edit.
+    if (!Fs.exists(targetPath)) {
+      return Ok(false)
+    }
+  }
+  const original = Scratch.readFile(targetPath)
+  if (original is Err(message)) {
+    return Err(message)
+  }
+  const applied = Common.runNarrac(context, [
+    "apply-fix",
+    "--diagnostic",
+    Int.toString(position),
+    "--fix",
+    Int.toString(fix),
+    copy,
+  ])
+  if (applied.code != 0) {
+    return Err(`apply-fix failed: ${Common.describeRun(applied)}`)
+  }
+  const written = Scratch.writeFile(targetPath, applied.output)
+  if (written is Err(message)) {
+    return Err(message)
+  }
+  const after = readReports(context, scratch.work, Path.basename(copy))
+  // Put the sample back before judging, so the next fix starts from it.
+  const restored = Scratch.writeFile(targetPath, original.value)
+  if (restored is Err(message)) {
+    return Err(message)
+  }
+  if (after is Err(message)) {
+    return Err(`the fixed file does not check: ${message}`)
+  }
+  const judged = judge(before, after.value, report, report.fixes[fix].title)
+  if (judged is Err(message)) {
+    return Err(message)
+  }
+  return Ok(true)
+}
+
+function judge(
+  before: Array<Report>,
+  after: Array<Report>,
+  report: Report,
+  title: string,
+): Result<bool, string> uses alloc {
+  const targetKey = describeReport(report)
+  // The diagnostic must occur fewer times.
+  if (countKey(after, targetKey) >= countKey(before, targetKey)) {
+    return Err(`the diagnostic is still there: ${targetKey}`)
+  }
+  // The fix must not be offered again for the diagnostic it was taken from.
+  if (countOffers(after, targetKey, title) >= countOffers(before, targetKey, title)) {
+    return Err(`the same fix is offered again: ${targetKey}`)
+  }
+  const hidden = hasHidingError(before)
+  for (const found of Arrays.values(after)) {
+    const key = describeReport(found)
+    if (key == targetKey || countKey(after, key) <= countKey(before, key)) {
+      continue
+    }
+    if (hidden && Arrays.contains(LATE_CODES, found.code)) {
+      continue
+    }
+    return Err(`a new diagnostic appears: ${key}`)
+  }
+  return Ok(true)
+}
+
+function hasHidingError(reports: Array<Report>): bool {
+  for (const report of Arrays.values(reports)) {
+    if (!Arrays.contains(LATE_CODES, report.code)) {
+      return true
+    }
+  }
+  return false
+}
+
+function describeReport(report: Report): string uses alloc {
+  return `${report.code}: ${report.message}`
+}
+
+function countKey(reports: Array<Report>, key: string): int uses alloc {
+  let count = 0
+  for (const report of Arrays.values(reports)) {
+    if (describeReport(report) == key) {
+      count++
+    }
+  }
+  return count
+}
+
+function countOffers(reports: Array<Report>, key: string, title: string): int uses alloc {
+  let count = 0
+  for (const report of Arrays.values(reports)) {
+    if (describeReport(report) == key) {
+      for (const offered of Arrays.values(report.fixes)) {
+        if (offered.title == title) {
+          count++
+        }
+      }
+    }
+  }
+  return count
+}
+
+function readReports(
+  context: Context,
+  directory: string,
+  argument: string,
+): Result<Array<Report>, string> uses io, alloc {
+  const result = Common.runNarracWith(context, directory, [], ["check", "--json", argument])
+  if (result.code != 0 && result.code != 1) {
+    return Err(`check --json: ${Common.describeRun(result)}`)
+  }
+  let reports: Array<Report> = []
+  for (const line of Arrays.values(splitString(result.output, "\n"))) {
+    if (line != "") {
+      const decoded = Json.decode<Report>(line)
+      if (decoded is Err(message)) {
+        return Err(`cannot read a diagnostic: ${message}\n${line}`)
+      }
+      Arrays.push(mutable reports, decoded.value)
+    }
+  }
+  return Ok(reports)
+}

@@ -1,0 +1,410 @@
+// Model-based test of Array and the std/array functions. Random operation lists run against an
+// Array<int> and against a model made only by copying into a new array on every change. Every
+// result and the final contents must match. A mismatch prints the seed and the shortest operation
+// list found by dropping operations.
+//
+// NARRA_MODEL_ROUNDS sets the number of lists (default 150), NARRA_MODEL_SEED the first seed.
+import * as Arrays from "std/array"
+import * as Env from "std/env"
+import * as Int from "std/int"
+import * as Options from "std/option"
+import * as Random from "std/random"
+import * as Ranges from "std/range"
+
+const PUSH = 0
+const POP = 1
+const TRUNCATE = 2
+const SLICE = 3
+const INDEX_OF = 4
+const REVERSE = 5
+const SORT = 6
+const SORT_BY = 7
+const MAP = 8
+const SET_INDEX = 9
+const FILLED = 10
+const WITH_CAPACITY = 11
+const COPY_THEN_PUSH = 12
+const READ_INDEX = 13
+const KIND_COUNT = 14
+
+struct Operation {
+  kind: int
+  first: int
+  second: int
+}
+
+function describeOperation(operation: Operation): string uses alloc {
+  const first = Int.toString(operation.first)
+  const second = Int.toString(operation.second)
+  if (operation.kind == PUSH) {
+    return `push(${first})`
+  }
+  if (operation.kind == POP) {
+    return "pop()"
+  }
+  if (operation.kind == TRUNCATE) {
+    return `truncate(${first})`
+  }
+  if (operation.kind == SLICE) {
+    return `slice(${first}, ${second})`
+  }
+  if (operation.kind == INDEX_OF) {
+    return `indexOf(${first}) and contains`
+  }
+  if (operation.kind == REVERSE) {
+    return "reverse()"
+  }
+  if (operation.kind == SORT) {
+    return "sort()"
+  }
+  if (operation.kind == SORT_BY) {
+    return "sortBy(by last digit)"
+  }
+  if (operation.kind == MAP) {
+    return `map(+${first})`
+  }
+  if (operation.kind == SET_INDEX) {
+    return `items[${first}] = ${second}`
+  }
+  if (operation.kind == FILLED) {
+    return `items = filled(${first}, ${second})`
+  }
+  if (operation.kind == WITH_CAPACITY) {
+    return `items = withCapacity(${first}) then push ${second} times`
+  }
+  if (operation.kind == COPY_THEN_PUSH) {
+    return `copyThenPush(${first})`
+  }
+  return `read items[${first}]`
+}
+
+function describeOperations(operations: Array<Operation>): string uses alloc {
+  let text = ""
+  for (const operation of Arrays.values(operations)) {
+    text = `${text}  ${describeOperation(operation)}\n`
+  }
+  return text
+}
+
+function pickNumber(mutable random: Random.Random, low: int, high: int): int {
+  return Options.withDefault(Random.nextInt(mutable random, low, high), low)
+}
+
+function generateOperations(seed: int): Array<Operation> uses alloc {
+  let random = Random.seeded(seed)
+  const valueRanges = [5, 30, 1000]
+  const valueRange = valueRanges[pickNumber(mutable random, 0, 3)]
+  const count = pickNumber(mutable random, 1, 600)
+  let operations: Array<Operation> = []
+  for (const _ of Ranges.upTo(count)) {
+    const kind = pickNumber(mutable random, 0, KIND_COUNT)
+    let first = pickNumber(mutable random, 0, valueRange)
+    let second = pickNumber(mutable random, 0, valueRange)
+    // Indexes and lengths are small so they land inside, on and past the end of the array.
+    if (
+      kind == TRUNCATE ||
+        kind == SLICE ||
+        kind == SET_INDEX ||
+        kind == READ_INDEX ||
+        kind == FILLED ||
+        kind == WITH_CAPACITY
+    ) {
+      first = pickNumber(mutable random, -2, 40)
+    }
+    if (kind == SLICE) {
+      second = pickNumber(mutable random, -2, 40)
+    }
+    if (kind == FILLED || kind == WITH_CAPACITY) {
+      second = pickNumber(mutable random, 0, 40)
+    }
+    Arrays.push(mutable operations, Operation { kind: kind, first: first, second: second })
+  }
+  return operations
+}
+
+function lastDigit(value: int): int {
+  return value % 10
+}
+
+function compareByLastDigit(first: int, second: int): Ordering {
+  return Ordered.compare(lastDigit(first), lastDigit(second))
+}
+
+function modelPush(model: Array<int>, value: int): Array<int> uses alloc {
+  let result = copy(model)
+  Arrays.push(mutable result, value)
+  return result
+}
+
+function modelPrefix(model: Array<int>, length: int): Array<int> uses alloc {
+  let result: Array<int> = []
+  for (const #[index, item] of Arrays.entries(model)) {
+    if (index < length) {
+      Arrays.push(mutable result, item)
+    }
+  }
+  return result
+}
+
+function modelSlice(model: Array<int>, start: int, finish: int): Option<Array<int>> uses alloc {
+  if (start < 0 || finish > Arrays.length(model) || start > finish) {
+    return None
+  }
+  let result: Array<int> = []
+  for (const #[index, item] of Arrays.entries(model)) {
+    if (index >= start && index < finish) {
+      Arrays.push(mutable result, item)
+    }
+  }
+  return Some(result)
+}
+
+function modelReverse(model: Array<int>): Array<int> uses alloc {
+  let result: Array<int> = []
+  for (const item of Arrays.values(model)) {
+    result = prepend(item, result)
+  }
+  return result
+}
+
+function prepend(value: int, items: Array<int>): Array<int> uses alloc {
+  let result: Array<int> = [value]
+  for (const item of Arrays.values(items)) {
+    Arrays.push(mutable result, item)
+  }
+  return result
+}
+
+function modelSort(model: Array<int>, byLastDigit: bool): Array<int> uses alloc {
+  // A stable insertion sort: an item goes after the last item that is not greater.
+  let result: Array<int> = []
+  for (const item of Arrays.values(model)) {
+    let position = Arrays.length(result)
+    while (position > 0 && isGreater(result[position - 1], item, byLastDigit)) {
+      position--
+    }
+    let next: Array<int> = []
+    for (const #[index, existing] of Arrays.entries(result)) {
+      if (index == position) {
+        Arrays.push(mutable next, item)
+      }
+      Arrays.push(mutable next, existing)
+    }
+    if (position == Arrays.length(result)) {
+      Arrays.push(mutable next, item)
+    }
+    result = copy(next)
+  }
+  return result
+}
+
+function isGreater(first: int, second: int, byLastDigit: bool): bool {
+  if (byLastDigit) {
+    return lastDigit(first) > lastDigit(second)
+  }
+  return first > second
+}
+
+function modelSetIndex(model: Array<int>, position: int, value: int): Array<int> uses alloc {
+  let result: Array<int> = []
+  for (const #[index, item] of Arrays.entries(model)) {
+    if (index == position) {
+      Arrays.push(mutable result, value)
+    } else {
+      Arrays.push(mutable result, item)
+    }
+  }
+  return result
+}
+
+function modelIndexOf(model: Array<int>, wanted: int): Option<int> {
+  for (const #[index, item] of Arrays.entries(model)) {
+    if (item == wanted) {
+      return Some(index)
+    }
+  }
+  return None
+}
+
+function describeValues(values: Array<int>): string uses alloc {
+  let text = "["
+  for (const value of Arrays.values(values)) {
+    text = `${text}${Int.toString(value)} `
+  }
+  return `${text}]`
+}
+
+function findDifference(items: Array<int>, model: Array<int>): Option<string> uses alloc {
+  if (Arrays.length(items) != Arrays.length(model)) {
+    return Some(
+      `length ${Int.toString(Arrays.length(items))}, model ${Int.toString(Arrays.length(model))}`,
+    )
+  }
+  for (const #[index, item] of Arrays.entries(items)) {
+    if (item != model[index]) {
+      return Some(`items ${describeValues(items)}, model ${describeValues(model)}`)
+    }
+  }
+  return None
+}
+
+function runOperations(operations: Array<Operation>): Option<string> uses alloc {
+  let items: Array<int> = []
+  let model: Array<int> = []
+  for (const #[index, operation] of Arrays.entries(operations)) {
+    const where = `after operation ${Int.toString(index)} ${describeOperation(operation)}`
+    const length = Arrays.length(model)
+    if (operation.kind == PUSH) {
+      Arrays.push(mutable items, operation.first)
+      model = modelPush(model, operation.first)
+    } else if (operation.kind == POP) {
+      const popped = Arrays.pop(mutable items)
+      if (length == 0) {
+        if (popped != None) {
+          return Some(`${where}: pop of an empty array gave a value`)
+        }
+      } else {
+        if (popped != Some(model[length - 1])) {
+          return Some(`${where}: pop gave the wrong item`)
+        }
+        model = modelPrefix(model, length - 1)
+      }
+    } else if (operation.kind == TRUNCATE) {
+      Arrays.truncate(mutable items, operation.first)
+      model = modelPrefix(model, operation.first)
+    } else if (operation.kind == SLICE) {
+      const sliced = Arrays.slice(items, operation.first, operation.second)
+      if (sliced != modelSlice(model, operation.first, operation.second)) {
+        return Some(`${where}: slice differs`)
+      }
+    } else if (operation.kind == INDEX_OF) {
+      const found = Arrays.indexOf(items, operation.first)
+      if (found != modelIndexOf(model, operation.first)) {
+        return Some(`${where}: indexOf differs`)
+      }
+      if (
+        Arrays.contains(items, operation.first) != (modelIndexOf(model, operation.first) != None)
+      ) {
+        return Some(`${where}: contains differs`)
+      }
+    } else if (operation.kind == REVERSE) {
+      Arrays.reverse(mutable items)
+      model = modelReverse(model)
+    } else if (operation.kind == SORT) {
+      Arrays.sort(mutable items)
+      model = modelSort(model, false)
+    } else if (operation.kind == SORT_BY) {
+      Arrays.sortBy(mutable items, compareByLastDigit)
+      model = modelSort(model, true)
+    } else if (operation.kind == MAP) {
+      const added = operation.first
+      items = Arrays.map(items, (value: int) => value + added)
+      let mapped: Array<int> = []
+      for (const item of Arrays.values(model)) {
+        Arrays.push(mutable mapped, item + added)
+      }
+      model = copy(mapped)
+    } else if (operation.kind == SET_INDEX) {
+      if (operation.first >= 0 && operation.first < length) {
+        items[operation.first] = operation.second
+        model = modelSetIndex(model, operation.first, operation.second)
+      }
+    } else if (operation.kind == FILLED) {
+      const filled = Arrays.filled(operation.second, operation.first)
+      if (operation.first < 0) {
+        if (filled != None) {
+          return Some(`${where}: filled with a negative count gave an array`)
+        }
+      } else if (filled is Some(created)) {
+        items = copy(created)
+        model = []
+        for (const _ of Ranges.upTo(operation.first)) {
+          model = modelPush(model, operation.second)
+        }
+      } else {
+        return Some(`${where}: filled gave None`)
+      }
+    } else if (operation.kind == WITH_CAPACITY) {
+      if (operation.first >= 0) {
+        let reserved: Array<int> = Arrays.withCapacity(operation.first)
+        model = []
+        for (const step of Ranges.upTo(operation.second)) {
+          Arrays.push(mutable reserved, step)
+          model = modelPush(model, step)
+        }
+        items = copy(reserved)
+      }
+    } else if (operation.kind == COPY_THEN_PUSH) {
+      // A copy must not follow later writes to the original.
+      const snapshot = copy(items)
+      const snapshotModel = copy(model)
+      Arrays.push(mutable items, operation.first)
+      model = modelPush(model, operation.first)
+      if (findDifference(snapshot, snapshotModel) is Some(difference)) {
+        return Some(`${where}: the copy changed: ${difference}`)
+      }
+    } else {
+      if (operation.first >= 0 && operation.first < length) {
+        if (items[operation.first] != model[operation.first]) {
+          return Some(`${where}: the item differs`)
+        }
+      }
+    }
+    if (findDifference(items, model) is Some(difference)) {
+      return Some(`${where}: ${difference}`)
+    }
+  }
+  return None
+}
+
+function shrinkOperations(operations: Array<Operation>): Array<Operation> uses alloc {
+  let current = copy(operations)
+  let changed = true
+  while (changed) {
+    changed = false
+    let index = 0
+    while (index < Arrays.length(current)) {
+      let candidate: Array<Operation> = []
+      for (const #[position, operation] of Arrays.entries(current)) {
+        if (position != index) {
+          Arrays.push(mutable candidate, copy(operation))
+        }
+      }
+      if (runOperations(candidate) is Some(_)) {
+        current = copy(candidate)
+        changed = true
+      } else {
+        index++
+      }
+    }
+  }
+  return current
+}
+
+function readNumber(name: string, fallback: int): int uses io, alloc {
+  if (Env.get(name) is Some(text)) {
+    if (Int.parse(text, 10) is Ok(number)) {
+      return number
+    }
+  }
+  return fallback
+}
+
+export function run(args: Array<string>): int uses io, alloc {
+  const rounds = readNumber("NARRA_MODEL_ROUNDS", 150)
+  const firstSeed = readNumber("NARRA_MODEL_SEED", 1)
+  for (const round of Ranges.upTo(rounds)) {
+    const seed = firstSeed + round
+    const operations = generateOperations(seed)
+    if (runOperations(operations) is Some(_)) {
+      const shortest = shrinkOperations(operations)
+      print(`array model mismatch, seed ${Int.toString(seed)}`)
+      print(`replay: NARRA_MODEL_SEED=${Int.toString(seed)} NARRA_MODEL_ROUNDS=1`)
+      print(describeOperations(shortest))
+      print(Options.withDefault(runOperations(shortest), ""))
+      return 1
+    }
+  }
+  print(`array model ok, ${Int.toString(rounds)} lists`)
+  return 0
+}

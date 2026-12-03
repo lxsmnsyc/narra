@@ -1,0 +1,542 @@
+// Model-based test of std/string: the StringBuilder and the functions that read the text it builds.
+// Random operation lists run against a StringBuilder and against a model, an array of code points
+// that is turned into a string one character at a time. After every operation the built text must
+// equal the model's, and the query operation checks length, charCount, chars, contains, indexOf,
+// lastIndexOf, startsWith, endsWith, replace, split and join, trim, padStart, padEnd, slice,
+// sliceFrom, repeat, charAt and nextChar against the model. A mismatch prints the seed and the
+// shortest operation list found by dropping operations.
+//
+// NARRA_MODEL_ROUNDS sets the number of lists (default 150), NARRA_MODEL_SEED the first seed.
+import * as Arrays from "std/array"
+import * as Char from "std/char"
+import * as Env from "std/env"
+import * as Int from "std/int"
+import * as Options from "std/option"
+import * as Random from "std/random"
+import * as Ranges from "std/range"
+import * as Str from "std/string"
+
+const APPEND = 0
+const APPEND_CHAR = 1
+const BUILD = 2
+const COPY_THEN_APPEND = 3
+const RESET = 4
+const QUERY = 5
+const KIND_COUNT = 6
+
+// Pieces of text and needles, as code points: ASCII, white space, two, three and four byte
+// characters.
+const PIECES: Array<Array<int>> = [
+  [],
+  [97],
+  [97, 98],
+  [32],
+  [9, 32, 10],
+  [233],
+  [8364],
+  [128512, 120],
+  [97, 98, 97, 98, 97],
+  [233, 8364, 128512],
+]
+
+const CHARACTERS = [97, 98, 32, 233, 8364, 128512, 10, 9]
+
+struct Operation {
+  kind: int
+  piece: int
+  first: int
+  second: int
+}
+
+function describeOperation(operation: Operation): string uses alloc {
+  const piece = Int.toString(operation.piece)
+  if (operation.kind == APPEND) {
+    return `append(piece ${piece})`
+  }
+  if (operation.kind == APPEND_CHAR) {
+    return `appendChar(code ${Int.toString(CHARACTERS[operation.piece])})`
+  }
+  if (operation.kind == BUILD) {
+    return "build()"
+  }
+  if (operation.kind == COPY_THEN_APPEND) {
+    return `copyThenAppend(piece ${piece})`
+  }
+  if (operation.kind == RESET) {
+    return "builder()"
+  }
+  const first = Int.toString(operation.first)
+  const second = Int.toString(operation.second)
+  return `query(needle piece ${piece}, offsets ${first} and ${second})`
+}
+
+function describeOperations(operations: Array<Operation>): string uses alloc {
+  let text = ""
+  for (const operation of Arrays.values(operations)) {
+    text = `${text}  ${describeOperation(operation)}\n`
+  }
+  return text
+}
+
+function pickNumber(mutable random: Random.Random, low: int, high: int): int {
+  return Options.withDefault(Random.nextInt(mutable random, low, high), low)
+}
+
+function generateOperations(seed: int): Array<Operation> uses alloc {
+  let random = Random.seeded(seed)
+  const count = pickNumber(mutable random, 1, 120)
+  let operations: Array<Operation> = []
+  for (const _ of Ranges.upTo(count)) {
+    const kind = pickNumber(mutable random, 0, KIND_COUNT)
+    let piece = pickNumber(mutable random, 0, Arrays.length(PIECES))
+    if (kind == APPEND_CHAR) {
+      piece = pickNumber(mutable random, 0, Arrays.length(CHARACTERS))
+    }
+    const first = pickNumber(mutable random, -1, 40)
+    const second = pickNumber(mutable random, -1, 40)
+    Arrays.push(mutable operations, Operation {
+      kind: kind,
+      piece: piece,
+      first: first,
+      second: second,
+    })
+  }
+  return operations
+}
+
+function codeToChar(code: int): char {
+  return Options.withDefault(Char.fromCode(code), 'a')
+}
+
+function codesToText(codes: Array<int>): string uses alloc {
+  let text = ""
+  for (const code of Arrays.values(codes)) {
+    text = Str.concat(text, Str.fromChar(codeToChar(code)))
+  }
+  return text
+}
+
+function byteSize(code: int): int {
+  if (code < 128) {
+    return 1
+  }
+  if (code < 2048) {
+    return 2
+  }
+  if (code < 65536) {
+    return 3
+  }
+  return 4
+}
+
+function byteLength(codes: Array<int>): int {
+  let total = 0
+  for (const code of Arrays.values(codes)) {
+    total += byteSize(code)
+  }
+  return total
+}
+
+function byteOffset(codes: Array<int>, index: int): int {
+  // Add up the sizes of the characters before the index.
+  let total = 0
+  for (const #[position, code] of Arrays.entries(codes)) {
+    if (position < index) {
+      total += byteSize(code)
+    }
+  }
+  return total
+}
+
+function findBoundary(codes: Array<int>, offset: int): int {
+  // Return -1 when no character starts at the offset.
+  for (const index of Ranges.upTo(Arrays.length(codes) + 1)) {
+    if (byteOffset(codes, index) == offset) {
+      return index
+    }
+  }
+  return -1
+}
+
+function concatCodes(first: Array<int>, second: Array<int>): Array<int> uses alloc {
+  let result = copy(first)
+  for (const code of Arrays.values(second)) {
+    Arrays.push(mutable result, code)
+  }
+  return result
+}
+
+function codesBetween(codes: Array<int>, start: int, finish: int): Array<int> uses alloc {
+  let result: Array<int> = []
+  for (const #[index, code] of Arrays.entries(codes)) {
+    if (index >= start && index < finish) {
+      Arrays.push(mutable result, code)
+    }
+  }
+  return result
+}
+
+function matchesAt(codes: Array<int>, needle: Array<int>, start: int): bool {
+  if (start + Arrays.length(needle) > Arrays.length(codes)) {
+    return false
+  }
+  for (const #[offset, code] of Arrays.entries(needle)) {
+    if (codes[start + offset] != code) {
+      return false
+    }
+  }
+  return true
+}
+
+function modelIndexOf(codes: Array<int>, needle: Array<int>): Option<int> {
+  for (const start of Ranges.upTo(Arrays.length(codes) + 1)) {
+    if (matchesAt(codes, needle, start)) {
+      return Some(byteOffset(codes, start))
+    }
+  }
+  return None
+}
+
+function modelLastIndexOf(codes: Array<int>, needle: Array<int>): Option<int> {
+  let found: Option<int> = None
+  for (const start of Ranges.upTo(Arrays.length(codes) + 1)) {
+    if (matchesAt(codes, needle, start)) {
+      found = Some(byteOffset(codes, start))
+    }
+  }
+  return found
+}
+
+function modelReplace(
+  codes: Array<int>,
+  needle: Array<int>,
+  replacement: Array<int>,
+): Array<int> uses alloc {
+  if (Arrays.length(needle) == 0) {
+    return copy(codes)
+  }
+  let result: Array<int> = []
+  let index = 0
+  while (index < Arrays.length(codes)) {
+    if (matchesAt(codes, needle, index)) {
+      result = concatCodes(result, replacement)
+      index += Arrays.length(needle)
+    } else {
+      Arrays.push(mutable result, codes[index])
+      index++
+    }
+  }
+  return result
+}
+
+function modelSplit(codes: Array<int>, needle: Array<int>): Array<Array<int>> uses alloc {
+  let pieces: Array<Array<int>> = []
+  let current: Array<int> = []
+  let index = 0
+  while (index < Arrays.length(codes)) {
+    if (matchesAt(codes, needle, index)) {
+      Arrays.push(mutable pieces, current)
+      current = []
+      index += Arrays.length(needle)
+    } else {
+      Arrays.push(mutable current, codes[index])
+      index++
+    }
+  }
+  Arrays.push(mutable pieces, current)
+  return pieces
+}
+
+function isSpace(code: int): bool {
+  return code == 32 || (code >= 9 && code <= 13)
+}
+
+function modelTrim(codes: Array<int>, trimStart: bool, trimEnd: bool): Array<int> uses alloc {
+  let start = 0
+  let finish = Arrays.length(codes)
+  while (trimStart && start < finish && isSpace(codes[start])) {
+    start++
+  }
+  while (trimEnd && finish > start && isSpace(codes[finish - 1])) {
+    finish--
+  }
+  return codesBetween(codes, start, finish)
+}
+
+function modelPad(codes: Array<int>, width: int, fill: int, atStart: bool): Array<int> uses alloc {
+  let padding: Array<int> = []
+  let used = byteLength(codes)
+  while (used + byteSize(fill) <= width) {
+    Arrays.push(mutable padding, fill)
+    used += byteSize(fill)
+  }
+  if (atStart) {
+    return concatCodes(padding, codes)
+  }
+  return concatCodes(codes, padding)
+}
+
+function encodeBytes(codes: Array<int>): Array<int> uses alloc {
+  // Written by hand so no std/string function is involved.
+  let bytes: Array<int> = []
+  for (const code of Arrays.values(codes)) {
+    if (code < 128) {
+      Arrays.push(mutable bytes, code)
+    } else if (code < 2048) {
+      Arrays.push(mutable bytes, 192 + code / 64)
+      Arrays.push(mutable bytes, 128 + code % 64)
+    } else if (code < 65536) {
+      Arrays.push(mutable bytes, 224 + code / 4096)
+      Arrays.push(mutable bytes, 128 + code / 64 % 64)
+      Arrays.push(mutable bytes, 128 + code % 64)
+    } else {
+      Arrays.push(mutable bytes, 240 + code / 262144)
+      Arrays.push(mutable bytes, 128 + code / 4096 % 64)
+      Arrays.push(mutable bytes, 128 + code / 64 % 64)
+      Arrays.push(mutable bytes, 128 + code % 64)
+    }
+  }
+  return bytes
+}
+
+function textMatches(text: string, codes: Array<int>): bool uses alloc {
+  // Compare byte by byte, through length and byteAt.
+  const bytes = encodeBytes(codes)
+  if (Str.length(text) != Arrays.length(bytes)) {
+    return false
+  }
+  for (const #[index, wanted] of Arrays.entries(bytes)) {
+    if (Str.byteAt(text, index) != wanted) {
+      return false
+    }
+  }
+  return true
+}
+
+function optionMatches(text: Option<string>, codes: Array<int>): bool uses alloc {
+  if (text is Some(present)) {
+    return textMatches(present, codes)
+  }
+  return false
+}
+
+function findQueryDifference(
+  text: string,
+  codes: Array<int>,
+  operation: Operation,
+): Option<string> uses alloc {
+  // Every reading function runs on the text and is checked against the model.
+  const needleCodes = PIECES[operation.piece]
+  // Inputs are built with std/string, so check them against the model before they are used.
+  const needle = codesToText(needleCodes)
+  const replacementCodes = [122, 8364]
+  const replacement = codesToText(replacementCodes)
+  if (!textMatches(needle, needleCodes) || !textMatches(replacement, replacementCodes)) {
+    return Some("building the inputs")
+  }
+  if (Str.length(text) != byteLength(codes)) {
+    return Some("length")
+  }
+  if (!textMatches(text, codes)) {
+    return Some("byteAt")
+  }
+  if (Str.charCount(text) != Arrays.length(codes)) {
+    return Some("charCount")
+  }
+  if (Str.chars(text) != Arrays.map(codes, codeToChar)) {
+    return Some("chars")
+  }
+  const wantIndex = modelIndexOf(codes, needleCodes)
+  if (Str.contains(text, needle) != (wantIndex != None)) {
+    return Some("contains")
+  }
+  if (Str.indexOf(text, needle) != wantIndex || Str.find(text, needle) != wantIndex) {
+    return Some("indexOf")
+  }
+  if (Str.lastIndexOf(text, needle) != modelLastIndexOf(codes, needleCodes)) {
+    return Some("lastIndexOf")
+  }
+  if (Str.startsWith(text, needle) != matchesAt(codes, needleCodes, 0)) {
+    return Some("startsWith")
+  }
+  const endStart = Arrays.length(codes) - Arrays.length(needleCodes)
+  if (Str.endsWith(text, needle) != (endStart >= 0 && matchesAt(codes, needleCodes, endStart))) {
+    return Some("endsWith")
+  }
+  const replaced = modelReplace(codes, needleCodes, replacementCodes)
+  if (!textMatches(Str.replace(text, needle, replacement), replaced)) {
+    return Some("replace")
+  }
+  const split = Str.split(text, needle)
+  if (Arrays.length(needleCodes) == 0) {
+    if (split != None) {
+      return Some("split with an empty separator")
+    }
+  } else {
+    const wantPieces = modelSplit(codes, needleCodes)
+    if (split is Some(pieces)) {
+      if (Arrays.length(pieces) != Arrays.length(wantPieces)) {
+        return Some("split")
+      }
+      for (const #[index, piece] of Arrays.entries(pieces)) {
+        if (!textMatches(piece, wantPieces[index])) {
+          return Some("split")
+        }
+      }
+      if (!textMatches(Str.join(pieces, needle), codes)) {
+        return Some("join")
+      }
+    } else {
+      return Some("split gave None")
+    }
+  }
+  if (!textMatches(Str.trim(text), modelTrim(codes, true, true))) {
+    return Some("trim")
+  }
+  if (!textMatches(Str.trimStart(text), modelTrim(codes, true, false))) {
+    return Some("trimStart")
+  }
+  if (!textMatches(Str.trimEnd(text), modelTrim(codes, false, true))) {
+    return Some("trimEnd")
+  }
+  const fill = CHARACTERS[operation.piece % 8]
+  const width = operation.first
+  if (
+    !textMatches(Str.padStart(text, width, codeToChar(fill)), modelPad(codes, width, fill, true))
+  ) {
+    return Some("padStart")
+  }
+  if (
+    !textMatches(Str.padEnd(text, width, codeToChar(fill)), modelPad(codes, width, fill, false))
+  ) {
+    return Some("padEnd")
+  }
+  // Slices by byte offsets: only offsets at the start of a character, in order, are valid.
+  const startIndex = findBoundary(codes, operation.first)
+  const endIndex = findBoundary(codes, operation.second)
+  const sliced = Str.slice(text, operation.first, operation.second)
+  if (startIndex < 0 || endIndex < 0 || startIndex > endIndex) {
+    if (sliced != None) {
+      return Some("slice outside the text or inside a character")
+    }
+  } else if (!optionMatches(sliced, codesBetween(codes, startIndex, endIndex))) {
+    return Some("slice")
+  }
+  if (startIndex >= 0) {
+    const tail = codesBetween(codes, startIndex, Arrays.length(codes))
+    if (!textMatches(Str.sliceFrom(text, operation.first), tail)) {
+      return Some("sliceFrom")
+    }
+    if (startIndex < Arrays.length(codes)) {
+      if (Str.charAt(text, operation.first) != codeToChar(codes[startIndex])) {
+        return Some("charAt")
+      }
+      if (Str.nextChar(text, operation.first) != byteOffset(codes, startIndex + 1)) {
+        return Some("nextChar")
+      }
+    }
+  }
+  const times = operation.second
+  const repeated = Str.repeat(text, times)
+  if (times < 0) {
+    if (repeated != None) {
+      return Some("repeat with a negative count")
+    }
+  } else if (times < 5) {
+    let wantRepeated: Array<int> = []
+    for (const _ of Ranges.upTo(times)) {
+      wantRepeated = concatCodes(wantRepeated, codes)
+    }
+    if (!optionMatches(repeated, wantRepeated)) {
+      return Some("repeat")
+    }
+  }
+  return None
+}
+
+function runOperations(operations: Array<Operation>): Option<string> uses alloc {
+  let builder = Str.builder()
+  let codes: Array<int> = []
+  for (const #[index, operation] of Arrays.entries(operations)) {
+    const where = `after operation ${Int.toString(index)} ${describeOperation(operation)}`
+    if (operation.kind == APPEND) {
+      Str.append(mutable builder, codesToText(PIECES[operation.piece]))
+      codes = concatCodes(codes, PIECES[operation.piece])
+    } else if (operation.kind == APPEND_CHAR) {
+      Str.appendChar(mutable builder, codeToChar(CHARACTERS[operation.piece]))
+      codes = concatCodes(codes, [CHARACTERS[operation.piece]])
+    } else if (operation.kind == COPY_THEN_APPEND) {
+      // A copy of the builder must not follow later writes to the original.
+      const snapshot = copy(builder)
+      const snapshotCodes = copy(codes)
+      Str.append(mutable builder, codesToText(PIECES[operation.piece]))
+      codes = concatCodes(codes, PIECES[operation.piece])
+      if (!textMatches(Str.build(snapshot), snapshotCodes)) {
+        return Some(`${where}: the copy changed`)
+      }
+    } else if (operation.kind == RESET) {
+      builder = Str.builder()
+      codes = []
+    } else if (operation.kind == QUERY) {
+      if (findQueryDifference(Str.build(builder), codes, operation) is Some(difference)) {
+        return Some(`${where}: ${difference} differs`)
+      }
+    }
+    if (!textMatches(Str.build(builder), codes)) {
+      return Some(`${where}: build differs`)
+    }
+  }
+  return None
+}
+
+function shrinkOperations(operations: Array<Operation>): Array<Operation> uses alloc {
+  let current = copy(operations)
+  let changed = true
+  while (changed) {
+    changed = false
+    let index = 0
+    while (index < Arrays.length(current)) {
+      let candidate: Array<Operation> = []
+      for (const #[position, operation] of Arrays.entries(current)) {
+        if (position != index) {
+          Arrays.push(mutable candidate, copy(operation))
+        }
+      }
+      if (runOperations(candidate) is Some(_)) {
+        current = copy(candidate)
+        changed = true
+      } else {
+        index++
+      }
+    }
+  }
+  return current
+}
+
+function readNumber(name: string, fallback: int): int uses io, alloc {
+  if (Env.get(name) is Some(text)) {
+    if (Int.parse(text, 10) is Ok(number)) {
+      return number
+    }
+  }
+  return fallback
+}
+
+export function run(args: Array<string>): int uses io, alloc {
+  const rounds = readNumber("NARRA_MODEL_ROUNDS", 150)
+  const firstSeed = readNumber("NARRA_MODEL_SEED", 1)
+  for (const round of Ranges.upTo(rounds)) {
+    const seed = firstSeed + round
+    const operations = generateOperations(seed)
+    if (runOperations(operations) is Some(_)) {
+      const shortest = shrinkOperations(operations)
+      print(`string model mismatch, seed ${Int.toString(seed)}`)
+      print(`replay: NARRA_MODEL_SEED=${Int.toString(seed)} NARRA_MODEL_ROUNDS=1`)
+      print(describeOperations(shortest))
+      print(Options.withDefault(runOperations(shortest), ""))
+      return 1
+    }
+  }
+  print(`string model ok, ${Int.toString(rounds)} lists`)
+  return 0
+}

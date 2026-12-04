@@ -1,7 +1,7 @@
 ---
 id: property-list-shrink
 title: "std/test/property: list lengths that reach maxLength, and shrinking by whole items"
-status: active
+status: done
 priority: should
 type: fix
 story: batch-29

@@ -1,6 +1,6 @@
 ---
 name: std-property
-version: 1
+version: 2
 status: frozen
 audience: public
 approved: 2026-12-04
@@ -64,7 +64,7 @@ A std module for property-based tests: generate many random inputs, check a prop
 - **Why each part**:
   - `Draw`: the handle a generator reads choices from. It records and replays them. It is opaque.
   - `int`, `bool`, `float`, `pick`: the choices every generator is built from. Each shrinks toward its low end: `low`, `false`, `low`, the first item.
-  - `list`: lists are the common case, and their length shrinks best when it is one choice per item ("one more item?"). `maxLength` bounds the size.
+  - `list`: lists are the common case, and their length shrinks best when each item has its own "one more item?" choice, so deleting an item's choices deletes the item. `maxLength` bounds the size.
   - `string`: text is common in compiler and parser tests. It draws characters from a mix of ASCII, whitespace and some multibyte characters, and shrinks toward short text of `a`.
   - `check`: the call in a `test` block. It panics with the shrunk value written with `Show` and a replay line. It reads `NARRA_PROPERTY_SEED` and `NARRA_PROPERTY_ROUNDS`, so a long run and a replay need no code change.
   - `search`: the same loop, with no panic and no environment, for programs such as the compiler's test runner, which need the failure as a value to print their own report.
@@ -123,6 +123,8 @@ export function check<T: Show, effect E, effect F>(
 - Round `n` (from 0) generates from seed `seed + n`. The same seed gives the same value on every run and platform (`std/random` is SplitMix64).
 - `check` uses `NARRA_PROPERTY_SEED` for `seed` and `NARRA_PROPERTY_ROUNDS` for `rounds` when they are set. A value that is not a positive integer is a panic that names the variable.
 - `int` with `low >= high`, and `float` with `low >= high` or a non-finite bound, panic with the call's arguments. `pick` panics on an empty array.
+- `list` and `string` first draw one choice for the typical length of the list, from 0 to 1.5 times `maxLength`, then one "one more item?" choice per item. So lengths spread over `0..maxLength`, averaging about `maxLength / 2`.
+- Shrinking first deletes whole items and runs of neighbouring items, largest first, at every nesting level. It keeps an edit only when the tape gets strictly smaller.
 - Shrinking runs the property again on each candidate tape. A candidate is kept when the property still returns `false`. It stops when no edit is kept, or after `maxShrinks` property calls. On replay a choice outside its range is moved into the range, and a tape that runs out gives the low end of each choice. So every edited tape gives a valid value.
 - A generator or property that panics is not caught: the panic ends the test.
 - `check` is callable anywhere, not only inside `test` blocks, because it does not use `std/test`.
@@ -142,4 +144,5 @@ None. The module is small enough to build first; the adoption nodes wait for it.
 
 ## Changes
 
+- v2 (2026-12-04, property-list-shrink): list length distribution and item-level shrinking in Behavior. No Interface change.
 - v1: initial. Frozen 2026-12-04 by std-property; notation fixed to the real effect syntax (`uses E, alloc`, no `void`), no change to the interface. `Failure.shrinks` counts kept shrink edits. Implementation: `std/src/test__property.nra`.

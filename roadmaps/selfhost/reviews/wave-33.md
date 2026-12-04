@@ -31,5 +31,5 @@ Batch-28 starts from `main` at 2a16a160. Local branch `feat/batch-28`, worktree 
 ## Still to do
 
 - fmt-comment-fixed-point (should, next batch): 27 `KNOWN_FAILURES` entries left (22 G3, 4 G7, 1 G6), plus failures an exhaustive run finds on the new samples, six of them dropped comments.
-- [ ] Push `feat/batch-28` and open its pull request.
-- [ ] After it merges: set batch-28 to done in `main`'s roadmap and archive.
+- [x] Pushed `feat/batch-28`, PR #170, merged 2026-12-04.
+- [x] batch-28 set to done on `main`.

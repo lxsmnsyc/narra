@@ -1,7 +1,7 @@
 ---
 name: std-property
 version: 1
-status: draft
+status: frozen
 audience: public
 approved: 2026-12-04
 defined_by: std-property
@@ -37,7 +37,7 @@ A std module for property-based tests: generate many random inputs, check a prop
   A failure panics with the shrunk input, the seed and a replay line:
 
   ```
-  property failed after 37 rounds, shrunk in 12 steps: [0, 1]
+  property failed after 37 rounds, shrunk in 3 steps: [0, 1]
   replay: NARRA_PROPERTY_SEED=36 NARRA_PROPERTY_ROUNDS=1
   ```
 
@@ -93,7 +93,7 @@ export function list<T, effect E>(
   draw: Draw,
   item: (draw: Draw) => T uses E,
   maxLength: int = 20,
-): Array<T> uses (E, alloc)
+): Array<T> uses E, alloc
 export function string(draw: Draw, maxLength: int = 20): string uses alloc
 
 export struct Failure<T> {
@@ -109,13 +109,13 @@ export function search<T, effect E, effect F>(
   rounds: int = 100,
   seed: int = 1,
   maxShrinks: int = 500,
-): Option<Failure<T>> uses (E, F, alloc)
+): Option<Failure<T>> uses E, F, alloc
 
 export function check<T: Show, effect E, effect F>(
   generate: (draw: Draw) => T uses E,
   property: (value: T) => bool uses F,
   rounds: int = 100,
-): void uses (E, F, alloc, io)
+) uses E, F, alloc, io
 ```
 
 ## Behavior
@@ -142,4 +142,4 @@ None. The module is small enough to build first; the adoption nodes wait for it.
 
 ## Changes
 
-- v1: initial.
+- v1: initial. Frozen 2026-12-04 by std-property; notation fixed to the real effect syntax (`uses E, alloc`, no `void`), no change to the interface. `Failure.shrinks` counts kept shrink edits. Implementation: `std/src/test__property.nra`.

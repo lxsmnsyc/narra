@@ -32,6 +32,9 @@ depends_on:
   - on: std-property
     kind: contract
     via: std-property
+  - on: property-list-shrink
+    kind: hard
+    why: flat operation lists need list lengths that reach maxLength
 ---
 
 # std model tests on std/test/property

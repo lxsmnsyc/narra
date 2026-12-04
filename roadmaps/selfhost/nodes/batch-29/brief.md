@@ -41,6 +41,7 @@ The branch `feat/batch-29` starts from `feat/batch-28` at 0d83d780 (PR #170, not
 ## Children
 
 - std-property
+- property-list-shrink
 - property-adopt-models
 - property-adopt-gendecls
 

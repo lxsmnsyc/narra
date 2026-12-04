@@ -43,6 +43,9 @@ export enum Doc {
   IfBreak(broken: Doc, flat: Doc, groupId: int) // by the enclosing group, or by groupId when not -1
   LineSuffix(contents: Doc) // printed before the next newline (trailing comments)
   BreakParent // breaks the enclosing groups
+  // A HardLine after an opening brace: the suffixes waiting for the end of the line go inside it.
+  OpenLine
+  OpenSoftLine // a SoftLine that acts as OpenLine when broken
 }
 
 export struct Options {
@@ -95,6 +98,8 @@ const KIND_HARD_LINE = 6
 const KIND_IF_BREAK = 7
 const KIND_LINE_SUFFIX = 8
 const KIND_BREAK_PARENT = 9
+const KIND_OPEN_LINE = 10
+const KIND_OPEN_SOFT_LINE = 11
 
 // The document as arrays indexed by node. A node's children have higher
 // indexes than the node. Concat has all its parts as children, Indent, Group
@@ -198,6 +203,12 @@ function flatten(document: Doc): Arena uses alloc {
       Doc.BreakParent => {
         arena.kinds[node] = KIND_BREAK_PARENT
       }
+      Doc.OpenLine => {
+        arena.kinds[node] = KIND_OPEN_LINE
+      }
+      Doc.OpenSoftLine => {
+        arena.kinds[node] = KIND_OPEN_SOFT_LINE
+      }
     }
   }
   markForced(mutable arena)
@@ -211,7 +222,7 @@ function markForced(mutable arena: Arena) {
   for (const step of Ranges.between(0, count)) {
     const node = count - 1 - step
     const kind = arena.kinds[node]
-    let forced = kind == KIND_HARD_LINE || kind == KIND_BREAK_PARENT
+    let forced = kind == KIND_HARD_LINE || kind == KIND_BREAK_PARENT || kind == KIND_OPEN_LINE
     for (const child of Arrays.values(arena.children[node])) {
       if (arena.forced[child]) {
         forced = true
@@ -232,6 +243,7 @@ struct Printer {
   suffixIndents: Array<int>
   suffixModes: Array<int>
   suffixNodes: Array<int>
+  suffixBreaks: Array<bool> // the suffix starts on a line of its own
   suffixCount: int
   groupModes: Map<int, int>
   scratchModes: Array<int>
@@ -263,27 +275,43 @@ function pushScratch(mutable printer: Printer, mode: int, node: int) uses alloc 
   printer.scratchCount++
 }
 
-function addSuffix(mutable printer: Printer, indent: int, mode: int, node: int) uses alloc {
+function addSuffix(
+  mutable printer: Printer,
+  indent: int,
+  mode: int,
+  node: int,
+  breaks: bool,
+) uses alloc {
   if (printer.suffixCount < Arrays.length(printer.suffixNodes)) {
     printer.suffixIndents[printer.suffixCount] = indent
     printer.suffixModes[printer.suffixCount] = mode
     printer.suffixNodes[printer.suffixCount] = node
+    printer.suffixBreaks[printer.suffixCount] = breaks
   } else {
     Arrays.push(mutable printer.suffixIndents, indent)
     Arrays.push(mutable printer.suffixModes, mode)
     Arrays.push(mutable printer.suffixNodes, node)
+    Arrays.push(mutable printer.suffixBreaks, breaks)
   }
   printer.suffixCount++
 }
 
-function flushSuffixes(mutable printer: Printer) uses alloc {
-  // Push in reverse so that the first suffix added is printed first.
+function flushSuffixes(mutable printer: Printer, moveTo: int) uses alloc {
+  // Push in reverse so that the first suffix added is printed first. A moveTo of -1 keeps the
+  // indent each suffix was added with.
   for (const step of Ranges.between(0, printer.suffixCount)) {
     const index = printer.suffixCount - 1 - step
-    const indent = printer.suffixIndents[index]
+    let indent = printer.suffixIndents[index]
+    if (moveTo >= 0) {
+      indent = moveTo
+    }
     const mode = printer.suffixModes[index]
     const node = printer.suffixNodes[index]
     pushCommand(mutable printer, indent, mode, node)
+    if (printer.suffixBreaks[index]) {
+      // A node below zero is a line break, which comes before the suffix.
+      pushCommand(mutable printer, indent, mode, -1)
+    }
   }
   printer.suffixCount = 0
 }
@@ -356,11 +384,11 @@ function fits(
         return true
       }
       width--
-    } else if (kind == KIND_SOFT_LINE) {
+    } else if (kind == KIND_SOFT_LINE || kind == KIND_OPEN_SOFT_LINE) {
       if (mode == BREAK) {
         return true
       }
-    } else if (kind == KIND_HARD_LINE) {
+    } else if (kind == KIND_HARD_LINE || kind == KIND_OPEN_LINE) {
       return true
     }
     // LineSuffix and BreakParent take no width.
@@ -378,19 +406,28 @@ struct Writer {
   lineIndent: int // levels of the current line
   column: int
   hasLineComment: bool // the line holds a line comment, which runs to its end
+  justOpened: bool // the line follows an opening brace, and suffixes moved inside it
 }
 
 function isBlank(byte: int): bool {
   return byte == 32 || byte == 9
 }
 
-function writeText(mutable writer: Writer, value: string, options: Options) uses alloc {
+function writeText(
+  mutable writer: Writer,
+  value: string,
+  options: Options,
+  indent: int,
+) uses alloc {
   const length = Str.length(value)
   let end = length
   while (end > 0 && isBlank(Str.byteAt(value, end - 1))) {
     end--
   }
   if (end == 0) {
+    if (writer.justOpened) {
+      return
+    }
     writer.column += Str.charCount(value)
     writer.pending = `${writer.pending}${value}`
     return
@@ -398,9 +435,14 @@ function writeText(mutable writer: Writer, value: string, options: Options) uses
   // Nothing can follow a line comment on its line: two comments that wait for the end of one line
   // would merge into one.
   if (writer.hasLineComment) {
-    const indent = writer.lineIndent
-    writeNewline(mutable writer, indent, options)
+    // A comment goes back to the indent it was written for.
+    let breakIndent = writer.lineIndent
+    if (Str.startsWith(value, "/*") || Str.startsWith(value, "//")) {
+      breakIndent = indent
+    }
+    writeNewline(mutable writer, breakIndent, options)
   }
+  writer.justOpened = false
   writer.column += Str.charCount(value)
   if (writer.atLineStart) {
     let indentation = repeatString(" ", writer.lineIndent * options.tabWidth)
@@ -425,6 +467,7 @@ function writeNewline(mutable writer: Writer, indent: int, options: Options) use
   writer.atLineStart = true
   writer.lineIndent = indent
   writer.hasLineComment = false
+  writer.justOpened = false
   writer.column = indent * options.tabWidth
 }
 
@@ -442,6 +485,7 @@ function printDocument(document: Doc, options: Options): string uses alloc {
     suffixIndents: [],
     suffixModes: [],
     suffixNodes: [],
+    suffixBreaks: [],
     suffixCount: 0,
     groupModes: Map {},
     scratchModes: [],
@@ -455,6 +499,7 @@ function printDocument(document: Doc, options: Options): string uses alloc {
     lineIndent: 0,
     column: 0,
     hasLineComment: false,
+    justOpened: false,
   }
   // Set when a HardLine was printed in a flat group: the next group measures again.
   let needsRemeasure = false
@@ -464,16 +509,32 @@ function printDocument(document: Doc, options: Options): string uses alloc {
       if (printer.suffixCount == 0) {
         break
       }
-      flushSuffixes(mutable printer)
+      flushSuffixes(mutable printer, -1)
       continue
     }
     printer.commandCount--
     const indent = printer.commandIndents[printer.commandCount]
     const mode = printer.commandModes[printer.commandCount]
     const node = printer.commandNodes[printer.commandCount]
+    if (node < 0) {
+      writeNewline(mutable writer, indent, options)
+      continue
+    }
     const kind = arena.kinds[node]
     if (kind == KIND_TEXT) {
-      writeText(mutable writer, arena.texts[node], options)
+      if (
+        printer.suffixCount > 0 &&
+          (Str.startsWith(arena.texts[node], "/*") || Str.startsWith(arena.texts[node], "//"))
+      ) {
+        // A comment that comes after one waiting for the end of the line waits behind it, on a
+        // line of its own, to keep the order.
+        addSuffix(mutable printer, indent, mode, node, true)
+        // The space that came before the comment goes with it.
+        writer.column -= Str.charCount(writer.pending)
+        writer.pending = ""
+      } else {
+        writeText(mutable writer, arena.texts[node], options, indent)
+      }
     } else if (kind == KIND_CONCAT) {
       const parts = arena.children[node]
       for (const step of Ranges.between(0, Arrays.length(parts))) {
@@ -512,11 +573,29 @@ function printDocument(document: Doc, options: Options): string uses alloc {
         pushCommand(mutable printer, indent, mode, arena.children[node][1])
       }
     } else if (kind == KIND_LINE_SUFFIX) {
-      addSuffix(mutable printer, indent, mode, arena.children[node][0])
+      addSuffix(mutable printer, indent, mode, arena.children[node][0], false)
+    } else if (kind == KIND_OPEN_SOFT_LINE && mode == FLAT) {
+      // Nothing when flat.
+    } else if (kind == KIND_OPEN_LINE || kind == KIND_OPEN_SOFT_LINE) {
+      if (mode == FLAT) {
+        needsRemeasure = true
+      }
+      if (printer.suffixCount > 0) {
+        // The comments that waited for the end of the line start the block, as they do when the
+        // output is read again.
+        writeNewline(mutable writer, indent, options)
+        writer.justOpened = true
+        pushCommand(mutable printer, indent, mode, node)
+        flushSuffixes(mutable printer, indent)
+      } else {
+        writeNewline(mutable writer, indent, options)
+      }
+    } else if (kind == KIND_HARD_LINE && writer.justOpened) {
+      // A suffix that starts with a line break follows a line break already.
     } else if (kind == KIND_LINE || kind == KIND_SOFT_LINE || kind == KIND_HARD_LINE) {
       if (mode == FLAT && kind != KIND_HARD_LINE) {
         if (kind == KIND_LINE) {
-          writeText(mutable writer, " ", options)
+          writeText(mutable writer, " ", options, indent)
         }
       } else {
         if (mode == FLAT) {
@@ -525,7 +604,7 @@ function printDocument(document: Doc, options: Options): string uses alloc {
         if (printer.suffixCount > 0) {
           // Print the suffixes first, then this line again.
           pushCommand(mutable printer, indent, mode, node)
-          flushSuffixes(mutable printer)
+          flushSuffixes(mutable printer, -1)
         } else {
           writeNewline(mutable writer, indent, options)
         }

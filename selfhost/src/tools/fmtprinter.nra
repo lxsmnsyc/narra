@@ -283,6 +283,40 @@ export function hasCommentInParens(printer: Printer, expression: Expr): bool use
   return false
 }
 
+export function hasLeadingLineComment(printer: Printer, expression: Expr): bool uses alloc {
+  if (Arrays.length(printer.commentStarts) == 0) {
+    return false
+  }
+  // The leftmost leaf is where the printed value starts.
+  let leaf = expression
+  while (true) {
+    const next = getLeftChild(leaf)
+    if (next is Some(child)) {
+      leaf = child
+    } else {
+      break
+    }
+  }
+  let index = getPrinterOffset(printer, getExpressionPosition(leaf))
+  // Walk back over spaces, opening parentheses and comments.
+  while (index > 0) {
+    const commentStart = getCommentStartBefore(printer, index)
+    if (commentStart >= 0) {
+      if (Str.byteAt(printer.source, commentStart + 1) == 47) {
+        return true
+      }
+      index = commentStart
+      continue
+    }
+    const byte = Str.byteAt(printer.source, index - 1)
+    if (byte != 32 && byte != 9 && byte != 10 && byte != 13 && byte != 40) {
+      break
+    }
+    index--
+  }
+  return false
+}
+
 // ---- Comments
 
 function getAttached(printer: Printer, anchor: string): Array<Attached> from printer {
@@ -363,6 +397,41 @@ export function hasLeading(printer: Printer, anchor: string): bool uses alloc {
   return Arrays.length(getLeading(printer, anchor)) > 0
 }
 
+export struct TakenComments {
+  printer: Printer
+  document: Doc // the comments as suffixes, which wait for the end of the line
+  count: int
+}
+
+export function takeLeadingAsSuffixes(
+  printer: Printer,
+  anchor: string,
+): TakenComments from printer uses alloc {
+  // A comment before an opening brace cannot stay there when it is a line comment; as a suffix it
+  // goes inside the block, which is where it attaches when the output is read again.
+  const leading = getLeadingBefore(printer, anchor, 2147483647)
+  let hasLine = false
+  for (const index of Arrays.values(leading)) {
+    if (!(printer.trivia.comments[index].kind is CommentKind.Block)) {
+      hasLine = true
+    }
+  }
+  if (!hasLine) {
+    return TakenComments { printer: Printer { ...printer }, document: Docs.concat([]), count: 0 }
+  }
+  let parts: Array<Doc> = []
+  for (const index of Arrays.values(leading)) {
+    const comment = printer.trivia.comments[index]
+    Arrays.push(mutable parts, Doc.LineSuffix(Docs.concat([Docs.text(" "), printComment(comment)])))
+  }
+  Arrays.push(mutable parts, Doc.BreakParent)
+  return TakenComments {
+    printer: removeComments(printer, anchor, leading),
+    document: Docs.concat(parts),
+    count: Arrays.length(leading),
+  }
+}
+
 export function getLeadingBefore(
   printer: Printer,
   anchor: string,
@@ -417,12 +486,15 @@ export function moveLineCommentsToTrailing(
       continue
     }
     let moved: Array<Attached> = []
+    let hasMoved = false
     for (const item of Arrays.values(getAttached(printer, key))) {
       const comment = printer.trivia.comments[item.comment]
       const endOffset = getOffset(printer.source, comment.end)
       const sharesLine =
         comment.kind is CommentKind.Block && !isNewlineAfter(printer.source, endOffset)
-      if (item.placement is Placement.Leading && !sharesLine) {
+      // What follows a moved comment moves with it, to keep the order.
+      if (item.placement is Placement.Leading && (!sharesLine || hasMoved)) {
+        hasMoved = true
         Arrays.push(mutable moved, Attached {
           comment: item.comment,
           placement: Placement.Trailing,
@@ -742,6 +814,7 @@ export struct Hoisted {
   inline: Doc // block comments, to print where the comment would end the line
   suffix: Doc // line comments, which wait for the end of the line
   count: int // comments taken
+  start: int // offset of the first comment taken, -1 for none
   hasLine: bool
 }
 
@@ -749,8 +822,16 @@ export function hoistTrailingComments(
   printer: Printer,
   anchor: string,
 ): Hoisted from printer uses alloc {
-  // For a node that cannot break before its next part (the subject of `is`); the comments wait for
-  // the end of the line.
+  return hoistTrailingCommentsBefore(printer, anchor, 2147483647)
+}
+
+export function hoistTrailingCommentsBefore(
+  printer: Printer,
+  anchor: string,
+  limit: int,
+): Hoisted from printer uses alloc {
+  // For a node that cannot break before its next part (the subject of `is`); the comments that
+  // start before the limit wait for the end of the line.
   let taken: Array<int> = []
   let suffixes: Array<Doc> = []
   let inlines: Array<Doc> = []
@@ -760,13 +841,17 @@ export function hoistTrailingComments(
       continue
     }
     const comment = printer.trivia.comments[attached.comment]
+    if (getOffset(printer.source, comment.pos) >= limit) {
+      continue
+    }
     Arrays.push(mutable taken, attached.comment)
-    if (comment.kind is CommentKind.Block) {
+    if (comment.kind is CommentKind.Block && !hasLine) {
       Arrays.push(mutable inlines, Docs.concat([Docs.text(" "), printComment(comment)]))
       continue
     }
     hasLine = true
-    if (comment.ownLine) {
+    // What follows a line comment starts a line, to keep the order.
+    if (comment.ownLine || comment.kind is CommentKind.Block) {
       Arrays.push(
         mutable suffixes,
         Doc.LineSuffix(Docs.concat([Doc.HardLine, printComment(comment)])),
@@ -784,6 +869,7 @@ export function hoistTrailingComments(
       inline: Docs.concat([]),
       suffix: Docs.concat([]),
       count: 0,
+      start: -1,
       hasLine: false,
     }
   }
@@ -792,8 +878,38 @@ export function hoistTrailingComments(
     inline: Docs.concat(inlines),
     suffix: Docs.concat(suffixes),
     count: Arrays.length(taken),
+    start: getOffset(printer.source, printer.trivia.comments[taken[0]].pos),
     hasLine,
   }
+}
+
+export function getTrailingLineStart(printer: Printer, anchor: string, limit: int): int uses alloc {
+  // The offset where the first trailing line comment that starts before the limit starts, or -1.
+  for (const attached of Arrays.values(getAttached(printer, anchor))) {
+    if (!(attached.placement is Placement.Trailing)) {
+      continue
+    }
+    const comment = printer.trivia.comments[attached.comment]
+    const start = getOffset(printer.source, comment.pos)
+    if (!(comment.kind is CommentKind.Block) && start < limit) {
+      return start
+    }
+  }
+  return -1
+}
+
+export function getTrailingLineEnd(printer: Printer, anchor: string): int uses alloc {
+  // The offset where the first trailing line comment of a node ends, or -1.
+  for (const attached of Arrays.values(getAttached(printer, anchor))) {
+    if (!(attached.placement is Placement.Trailing)) {
+      continue
+    }
+    const comment = printer.trivia.comments[attached.comment]
+    if (!(comment.kind is CommentKind.Block)) {
+      return getOffset(printer.source, comment.end)
+    }
+  }
+  return -1
 }
 
 export function adoptTrailingComments(
@@ -901,6 +1017,70 @@ export function moveDanglingToEdges(
   return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
 }
 
+export function moveLeadingToTrailing(
+  printer: Printer,
+  fromAnchor: string,
+  toAnchor: string,
+): Printer from printer uses alloc {
+  // The leading comments of one node trail another, in source order.
+  let attached: Map<string, Array<Attached>> = Map {}
+  for (const key of Arrays.values(Maps.keys(printer.trivia.attached))) {
+    attached[key] = getAttached(printer, key)
+  }
+  let kept: Array<Attached> = []
+  let combined = copy(getAttached(printer, toAnchor))
+  for (const item of Arrays.values(getAttached(printer, fromAnchor))) {
+    if (item.placement is Placement.Leading) {
+      Arrays.push(mutable combined, Attached {
+        comment: item.comment,
+        placement: Placement.Trailing,
+      })
+    } else {
+      Arrays.push(mutable kept, item)
+    }
+  }
+  for (let index = 1; index < Arrays.length(combined); index++) {
+    let position = index
+    while (position > 0 && combined[position - 1].comment > combined[position].comment) {
+      const earlier = copy(combined[position - 1])
+      combined[position - 1] = copy(combined[position])
+      combined[position] = earlier
+      position--
+    }
+  }
+  attached[fromAnchor] = kept
+  attached[toAnchor] = combined
+  return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
+}
+
+export function moveTrailingToDangling(
+  printer: Printer,
+  anchor: string,
+): Printer from printer uses alloc {
+  // A node that prints its dangling comments on lines below it keeps the comments that trail it
+  // behind them, in source order.
+  let attached: Map<string, Array<Attached>> = Map {}
+  for (const key of Arrays.values(Maps.keys(printer.trivia.attached))) {
+    if (key != anchor) {
+      attached[key] = getAttached(printer, key)
+      continue
+    }
+    let moved: Array<Attached> = []
+    for (const item of Arrays.values(getAttached(printer, key))) {
+      if (item.placement is Placement.Trailing) {
+        Arrays.push(mutable moved, Attached {
+          comment: item.comment,
+          placement: Placement.Dangling,
+        })
+      } else {
+        Arrays.push(mutable moved, item)
+      }
+    }
+    attached[key] = moved
+  }
+  return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
+}
+
 export function hasLineCommentBeforeLast(printer: Printer, anchor: string): bool uses alloc {
   let seenLine = false
   for (const attached of Arrays.values(getAttached(printer, anchor))) {
@@ -912,6 +1092,18 @@ export function hasLineCommentBeforeLast(printer: Printer, anchor: string): bool
     }
     if (!(printer.trivia.comments[attached.comment].kind is CommentKind.Block)) {
       seenLine = true
+    }
+  }
+  return false
+}
+
+export function hasDanglingLineComment(printer: Printer, anchor: string): bool uses alloc {
+  for (const attached of Arrays.values(getAttached(printer, anchor))) {
+    if (
+      attached.placement is Placement.Dangling &&
+        !(printer.trivia.comments[attached.comment].kind is CommentKind.Block)
+    ) {
+      return true
     }
   }
   return false
@@ -947,7 +1139,7 @@ export function printBracketed(
   return Docs.group(
     Docs.concat([
       Docs.text(open),
-      Docs.indent(Docs.concat([Doc.SoftLine, document])),
+      Docs.indent(Docs.concat([Doc.OpenSoftLine, document])),
       Doc.SoftLine,
       Docs.text(close),
     ]),
@@ -973,15 +1165,11 @@ export function printUses(
   if (!isBare && Arrays.length(effects) != 1) {
     list = Docs.concat([Docs.text("("), list, Docs.text(")")])
   }
-  // A line comment after `uses` ends its line, so the effects go to the next one.
-  let separator = Docs.text(" ")
-  if (hasTrailingLineCommentBefore(printer, ownerKey, 2147483647)) {
-    separator = Docs.indent(Docs.concat([Doc.HardLine]))
-  }
+  // A line comment after `uses` waits for the end of the line, which is inside the block.
   return Docs.concat([
     Docs.text(" "),
     withComments(printer, ownerKey, Docs.text("uses")),
-    separator,
+    Docs.text(" "),
     list,
   ])
 }

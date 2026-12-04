@@ -69,9 +69,12 @@ import {
   Printer,
   withComments,
   moveLineCommentsToTrailing,
+  moveTrailingToDangling,
+  adoptTrailingComments,
   printDangling,
   printDanglingBeside,
   hasLineCommentBeforeLast,
+  hasDanglingLineComment,
   trailingComma,
   printUses,
   getOffset,
@@ -84,11 +87,15 @@ import {
   hoistTrailingComments,
   printBracketed,
   hasCommentInParens,
+  hasLeadingLineComment,
+  takeLeadingAsSuffixes,
   getStartOffset,
   getCommentStartBefore,
   getLeadingBefore,
   removeComments,
   takeHeaderComments,
+  removeCommentsEverywhere,
+  HeaderComments,
   moveEmptyParenthesesComments,
 } from "narrac/tools/fmtprinter"
 import * as Sets from "std/set"
@@ -492,7 +499,7 @@ function printBraces(
     if (hasDangling(printer, anchor)) {
       return Docs.concat([
         text("{"),
-        Docs.indent(Docs.concat([Doc.HardLine, printDangling(printer, anchor)])),
+        Docs.indent(Docs.concat([Doc.OpenLine, printDangling(printer, anchor)])),
         Doc.HardLine,
         text("}"),
       ])
@@ -501,7 +508,7 @@ function printBraces(
   }
   return Docs.concat([
     text("{"),
-    Docs.indent(Docs.concat([Doc.HardLine, joinItems(printer, keys, documents)])),
+    Docs.indent(Docs.concat([Doc.OpenLine, joinItems(printer, keys, documents)])),
     Doc.HardLine,
     text("}"),
   ])
@@ -586,6 +593,21 @@ function printExternBlock(
   for (const attribute of Arrays.values(block.attributes)) {
     Arrays.push(mutable lines, printAttribute(printer, attribute, true))
   }
+  // A comment after `from` that comes before the comments of the library name joins them, to keep
+  // the order.
+  let joined = copy(printer)
+  if (
+    hasTrailing(printer, getPosKey("k", block.libraryPos)) &&
+      hasLeading(printer, getPosKey("l", block.libraryPos))
+  ) {
+    joined = adoptTrailingComments(
+      printer,
+      getPosKey("k", block.libraryPos),
+      getPosKey("l", block.libraryPos),
+      0,
+      Placement.Leading,
+    )
+  }
   return Docs.concat([
     Docs.concat(lines),
     text("extern "),
@@ -595,9 +617,10 @@ function printExternBlock(
       printMembers(printer, getPosKey("x", block.pos), written),
     ),
     text(" "),
-    withComments(printer, getPosKey("k", block.libraryPos), text("from ")),
+    withComments(joined, getPosKey("k", block.libraryPos), text("from")),
+    text(" "),
     withComments(
-      moveLineCommentsToTrailing(printer, getPosKey("l", block.libraryPos)),
+      moveLineCommentsToTrailing(joined, getPosKey("l", block.libraryPos)),
       getPosKey("l", block.libraryPos),
       text(quoteString(block.library)),
     ),
@@ -618,7 +641,10 @@ function printImport(printer: Printer, importDecl: ImportDecl): Doc uses alloc {
   if (importDecl.alias != "") {
     const aliasKey = getPosKey("i", importDecl.pos)
     // A line comment cannot share its line with a comment that follows it, so they all go above.
-    if (hasLineCommentBeforeLast(printer, aliasKey)) {
+    if (
+      hasLineCommentBeforeLast(printer, aliasKey) ||
+        (hasTrailing(printer, aliasKey) && hasDanglingLineComment(printer, aliasKey))
+    ) {
       return Docs.concat([
         printDangling(printer, aliasKey),
         Doc.HardLine,
@@ -720,11 +746,12 @@ function printAttributes(printer: Printer, declaration: FuncDecl): Doc uses allo
   return Docs.concat(lines)
 }
 
-function printAttribute(
-  printer: Printer,
-  attribute: Attribute,
-  keepTrailing: bool,
-): Doc uses alloc {
+function printAttribute(source: Printer, attribute: Attribute, keepTrailing: bool): Doc uses alloc {
+  let printer = copy(source)
+  if (keepTrailing && hasDangling(source, getPosKey("@", attribute.pos))) {
+    // Comments written after the lines below the attribute stay behind them.
+    printer = moveTrailingToDangling(source, getPosKey("@", attribute.pos))
+  }
   let written = `@${attribute.name}`
   if (attribute.hasParentheses) {
     let names: Array<string> = []
@@ -739,7 +766,8 @@ function printAttribute(
   }
   const anchor = getPosKey("@", attribute.pos)
   let parts: Array<Doc> = [text(written)]
-  // The attribute of an extern block keeps a comment that trails it, as the block has no other place for it.
+  // The attribute of an extern block keeps a comment that trails it, as the block has no other
+  // place for it.
   if (keepTrailing) {
     parts = [withComments(printer, anchor, text(written))]
   }
@@ -932,7 +960,14 @@ function printFunction(printer: Printer, declaration: FuncDecl): Doc from printe
     } else {
       Arrays.push(mutable parts, text(" "))
     }
-    Arrays.push(mutable parts, printer.printBlock(printer, body))
+    // The brace is on the line of the signature, so a line comment before it goes inside the block.
+    let active = copy(printer)
+    if (Arrays.length(declaration.requires) == 0 && Arrays.length(declaration.ensures) == 0) {
+      const taken = takeLeadingAsSuffixes(printer, getPosKey("b", body.pos))
+      Arrays.push(mutable parts, taken.document)
+      active = taken.printer
+    }
+    Arrays.push(mutable parts, active.printBlock(active, body))
   }
   return Docs.concat(parts)
 }
@@ -1154,15 +1189,20 @@ function printStatementBody(printer: Printer, statement: Stmt): Doc from printer
   if (isTernaryReturn(printer, statement)) {
     // One line: the parser rejects a conditional that spans lines without parentheses.
     // Parentheses written around the whole conditional stay.
-    if (statement is Stmt.IfStmt(_, condition, _, _)) {
+    if (statement is Stmt.IfStmt(pos, condition, _, _)) {
       if (isAfterOpenParenthesis(printer, getStartOffset(printer, condition))) {
         return Docs.concat([
           text("return "),
           printBracketed("(", printTernaryChain(printer, statement), ")"),
         ])
       }
+      const taken = takeTernaryComments(printer, pos, condition)
+      return Docs.concat([
+        taken.document,
+        text("return "),
+        printTernaryChain(taken.printer, statement),
+      ])
     }
-    return Docs.concat([text("return "), printTernaryChain(printer, statement)])
   }
   return match (statement) {
     Stmt.BlockStmt(block) => printBlockStatement(printer, block)
@@ -1208,8 +1248,8 @@ function printStatementBody(printer: Printer, statement: Stmt): Doc from printer
       awaitPos,
     )
     Stmt.YieldStmt(_, value, delegate, binding) => printYield(printer, value, delegate, binding)
-    Stmt.BreakStmt(_, label) => text(getJump("break", label))
-    Stmt.ContinueStmt(_, label) => text(getJump("continue", label))
+    Stmt.BreakStmt(pos, label) => printJump(printer, pos, "break", label)
+    Stmt.ContinueStmt(pos, label) => printJump(printer, pos, "continue", label)
   }
 }
 
@@ -1218,6 +1258,33 @@ function getLabelPrefix(label: string): string uses alloc {
     return ""
   }
   return `${label}: `
+}
+
+function printJump(
+  printer: Printer,
+  pos: Pos,
+  keyword: string,
+  label: string,
+): Doc from printer uses alloc {
+  let parts: Array<Doc> = [text(getJump(keyword, label))]
+  // A comment between the keyword and the label has no node to hold it, so it follows the
+  // statement.
+  if (printer.trivia.attached[getPosKey("s", pos)] is Some(items)) {
+    for (const item of Arrays.values(items)) {
+      if (!(item.placement is Placement.Dangling)) {
+        continue
+      }
+      const comment = printer.trivia.comments[item.comment]
+      Arrays.push(
+        mutable parts,
+        Doc.LineSuffix(Docs.concat([text(" "), text(Str.trim(comment.text))])),
+      )
+      if (!(comment.kind is CommentKind.Block)) {
+        Arrays.push(mutable parts, Doc.BreakParent)
+      }
+    }
+  }
+  return Docs.concat(parts)
 }
 
 function getJump(keyword: string, label: string): string uses alloc {
@@ -1268,13 +1335,13 @@ function printYield(
     }
     return Docs.concat([
       text(`${declaration}${bound.name} = yield `),
-      printReturned(printer, value),
+      printReturned(printer, value, false),
     ])
   }
   if (delegate) {
     keyword = "yield* "
   }
-  return Docs.concat([text(keyword), printReturned(printer, value)])
+  return Docs.concat([text(keyword), printReturned(printer, value, false)])
 }
 
 function printCompoundAssign(
@@ -1291,10 +1358,17 @@ function printCompoundAssign(
   return Docs.concat([targetDoc, printAssigned(printer, operator, value)])
 }
 
-function printReturned(printer: Printer, value: Expr): Doc from printer uses alloc {
+function printReturned(
+  printer: Printer,
+  value: Expr,
+  endsOnNewline: bool,
+): Doc from printer uses alloc {
   const document = printer.printExpression(printer, value)
   // Parentheses that hold a comment stay and break, so the comment stays inside.
-  if (hasCommentInParens(printer, value)) {
+  // After `return`, a line break ends the statement, so a comment before the value needs them too.
+  if (
+    hasCommentInParens(printer, value) || (endsOnNewline && hasLeadingLineComment(printer, value))
+  ) {
     return printBracketed("(", document, ")")
   }
   return document
@@ -1302,7 +1376,7 @@ function printReturned(printer: Printer, value: Expr): Doc from printer uses all
 
 function printReturn(printer: Printer, value: Option<Expr>): Doc from printer uses alloc {
   if (value is Some(returned)) {
-    return Docs.concat([text("return "), printReturned(printer, returned)])
+    return Docs.concat([text("return "), printReturned(printer, returned, true)])
   }
   return text("return")
 }
@@ -1586,10 +1660,16 @@ function printFor(
       text(" ("),
     ])
   }
+  // A comment inside the loop head that no part of it holds moves to the lines above the loop.
+  let above = empty()
+  if (hasDangling(active, getPosKey("s", pos))) {
+    above = Docs.concat([printDangling(active, getPosKey("s", pos)), Doc.HardLine])
+  }
   // A comment before the `)` stays inside the header, on a line of its own.
   const iterableDocument = active.printExpression(active, iterable)
   if (!hasTrailing(active, getIdKey(getExprId(iterable)))) {
     return Docs.concat([
+      above,
       taken.prefix,
       opening,
       head,
@@ -1609,7 +1689,60 @@ function printFor(
       text(") "),
     ]),
   )
-  return Docs.concat([taken.prefix, header, printBlock(active, loopBody)])
+  return Docs.concat([above, taken.prefix, header, printBlock(active, loopBody)])
+}
+
+function takeTernaryComments(
+  printer: Printer,
+  pos: Pos,
+  condition: Expr,
+): HeaderComments from printer uses alloc {
+  // A conditional on one line has no room for a line comment: it would wait for the end of the
+  // line, behind the comments that come after it. When one is inside, every comment of the
+  // statement moves to the lines above it, in order.
+  const none = HeaderComments { printer, document: empty(), nameOffset: -1 }
+  const end = printer.trivia.ends[getPosKey("s", pos)]
+  if (end is None) {
+    return none
+  }
+  const endOffset = getOffset(printer.source, end.value)
+  // The comments start after the `return`.
+  let startOffset = getStartOffset(printer, condition)
+  while (startOffset > 0) {
+    const commentStart = getCommentStartBefore(printer, startOffset)
+    const byte = Str.byteAt(printer.source, startOffset - 1)
+    if (commentStart >= 0) {
+      startOffset = commentStart
+    } else if (byte == 32 || byte == 9 || byte == 10 || byte == 13) {
+      startOffset--
+    } else {
+      break
+    }
+  }
+  let taken: Array<int> = []
+  let hasLine = false
+  for (const index of Ranges.upTo(Arrays.length(printer.commentStarts))) {
+    const commentStart = printer.commentStarts[index]
+    if (commentStart >= startOffset && commentStart < endOffset) {
+      Arrays.push(mutable taken, index)
+      if (!(printer.trivia.comments[index].kind is CommentKind.Block)) {
+        hasLine = true
+      }
+    }
+  }
+  if (!hasLine) {
+    return none
+  }
+  let lines: Array<Doc> = []
+  for (const index of Arrays.values(taken)) {
+    Arrays.push(mutable lines, text(Str.trim(printer.trivia.comments[index].text)))
+    Arrays.push(mutable lines, Doc.HardLine)
+  }
+  return HeaderComments {
+    printer: removeCommentsEverywhere(printer, taken),
+    document: Docs.concat(lines),
+    nameOffset: -1,
+  }
 }
 
 function isTernaryReturn(printer: Printer, statement: Stmt): bool {

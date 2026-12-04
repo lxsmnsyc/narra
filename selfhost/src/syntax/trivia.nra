@@ -332,6 +332,19 @@ function endsLine(lines: Array<string>, comment: Comment): bool uses alloc {
   return true
 }
 
+function followsOpenBracket(lines: Array<string>, comment: Comment): bool uses alloc {
+  // The code before the comment on its line ends with an opening bracket.
+  if (comment.pos.line < 1 || comment.pos.line > Arrays.length(lines)) {
+    return false
+  }
+  const characters = Str.chars(lines[comment.pos.line - 1])
+  let index = comment.pos.column - 2
+  while (index >= 0 && isSpace(characters[index])) {
+    index--
+  }
+  return index >= 0 && (characters[index] == '[' || characters[index] == '(')
+}
+
 function isFollowedByCloser(lines: Array<string>, comment: Comment): bool uses alloc {
   if (comment.end.line < 1 || comment.end.line > Arrays.length(lines)) {
     return false
@@ -362,10 +375,27 @@ function isFollowedByOperator(
     return false
   }
   const characters = Str.chars(lines[comment.end.line - 1])
-  for (const index of Ranges.between(comment.end.column - 1, Arrays.length(characters))) {
+  let index = comment.end.column - 1
+  while (index < Arrays.length(characters)) {
     const character = characters[index]
     if (isSpace(character)) {
+      index++
       continue
+    }
+    // Another block comment on the line is skipped, as it is part of the run behind the operand.
+    if (character == '/' && index + 1 < Arrays.length(characters) && characters[index + 1] == '*') {
+      index += 2
+      while (
+        index < Arrays.length(characters) &&
+          !(characters[index - 1] == '*' && characters[index] == '/')
+      ) {
+        index++
+      }
+      index++
+      continue
+    }
+    if (character == '/' && index + 1 < Arrays.length(characters) && characters[index + 1] == '/') {
+      return false
     }
     let isOperator = Str.contains("+-*/%&|^<>", Str.fromChar(character))
     if (!isOperator && (character == '=' || character == '!')) {
@@ -445,7 +475,8 @@ function isBeforeCloser(
       continue
     }
     const character = characters[column - 1]
-    if (isSpace(character)) {
+    // A comma ends the node on its left; what follows it decides.
+    if (isSpace(character) || character == ',') {
       column++
       continue
     }
@@ -514,6 +545,7 @@ function attachComments(
 ): Map<string, Array<Attached>> uses alloc {
   let attached: Map<string, Array<Attached>> = Map {}
   let previousLeading = ""
+  let previousTrailing = ""
   for (const commentIndex of Ranges.upTo(Arrays.length(comments))) {
     const comment = comments[commentIndex]
     // descend to the deepest node that contains the comment
@@ -537,9 +569,14 @@ function attachComments(
     let following = ""
     let followingStart = Pos { line: 0, column: 0 }
     let isInPrecedingParens = false
+    let isInFollowingParens = false
     for (const child of Arrays.values(children)) {
       const record = inner[child]
       if (!isBefore(comment.pos, record.end)) {
+        // An attribute's range runs up to the next token, so a comment after it is not its own.
+        if (substring(record.key, 0, 1) == "@") {
+          continue
+        }
         preceding = record.key
         // the closer is the one of parentheses written around the preceding node
         isInPrecedingParens =
@@ -547,6 +584,8 @@ function attachComments(
       } else if (following == "" && !isBefore(record.start, comment.end)) {
         following = record.key
         followingStart = record.start
+        // the comment sits after the opening parenthesis written around the following node
+        isInFollowingParens = isBefore(records[child].start, comment.pos)
       }
     }
     if (following != "" && !isInPrecedingParens && isBeforeCloser(lines, comments, commentIndex)) {
@@ -556,8 +595,22 @@ function attachComments(
     //   own line: leading of the following node, else trailing of the preceding one, else dangling on the enclosing node.
     //   end of line: trailing of the preceding node, else leading of the following one, else dangling.
     //   code follows on the line: leading of the following node, else trailing of the preceding one, else dangling.
-    if (comment.ownLine) {
-      if (following != "") {
+    if (
+      following != "" &&
+        (following == previousLeading || isInFollowingParens || followsOpenBracket(lines, comment))
+    ) {
+      // Inside the parentheses of the next node, a comment leads it, whichever way the line ends.
+      // After a comment that leads it, this one leads it too, to keep the order.
+      addAttached(mutable attached, following, commentIndex, Placement.Leading)
+    } else if (comment.ownLine) {
+      // A block comment inside the parentheses of the preceding node, after a comment that trails
+      // it, trails it too, to keep the order.
+      const staysBehind =
+        isInPrecedingParens &&
+          preceding != "" &&
+          preceding == previousTrailing &&
+          comment.kind is CommentKind.Block
+      if (following != "" && !staysBehind) {
         addAttached(mutable attached, following, commentIndex, Placement.Leading)
       } else if (preceding != "") {
         addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
@@ -586,6 +639,16 @@ function attachComments(
         addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
       } else {
         addAttached(mutable attached, scopeKey, commentIndex, Placement.Dangling)
+      }
+    }
+    // Remember the node this comment trails, if any.
+    previousTrailing = ""
+    if (preceding != "") {
+      if (attached[preceding] is Some(list)) {
+        const last = list[Arrays.length(list) - 1]
+        if (last.comment == commentIndex && last.placement is Placement.Trailing) {
+          previousTrailing = preceding
+        }
       }
     }
     // Remember the node this comment leads, if any.

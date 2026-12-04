@@ -417,12 +417,15 @@ export function moveLineCommentsToTrailing(
       continue
     }
     let moved: Array<Attached> = []
+    let hasMoved = false
     for (const item of Arrays.values(getAttached(printer, key))) {
       const comment = printer.trivia.comments[item.comment]
       const endOffset = getOffset(printer.source, comment.end)
       const sharesLine =
         comment.kind is CommentKind.Block && !isNewlineAfter(printer.source, endOffset)
-      if (item.placement is Placement.Leading && !sharesLine) {
+      // What follows a moved comment moves with it, to keep the order.
+      if (item.placement is Placement.Leading && (!sharesLine || hasMoved)) {
+        hasMoved = true
         Arrays.push(mutable moved, Attached {
           comment: item.comment,
           placement: Placement.Trailing,
@@ -749,8 +752,16 @@ export function hoistTrailingComments(
   printer: Printer,
   anchor: string,
 ): Hoisted from printer uses alloc {
-  // For a node that cannot break before its next part (the subject of `is`); the comments wait for
-  // the end of the line.
+  return hoistTrailingCommentsBefore(printer, anchor, 2147483647)
+}
+
+export function hoistTrailingCommentsBefore(
+  printer: Printer,
+  anchor: string,
+  limit: int,
+): Hoisted from printer uses alloc {
+  // For a node that cannot break before its next part (the subject of `is`); the comments that start
+  // before the limit wait for the end of the line.
   let taken: Array<int> = []
   let suffixes: Array<Doc> = []
   let inlines: Array<Doc> = []
@@ -760,13 +771,17 @@ export function hoistTrailingComments(
       continue
     }
     const comment = printer.trivia.comments[attached.comment]
+    if (getOffset(printer.source, comment.pos) >= limit) {
+      continue
+    }
     Arrays.push(mutable taken, attached.comment)
-    if (comment.kind is CommentKind.Block) {
+    if (comment.kind is CommentKind.Block && !hasLine) {
       Arrays.push(mutable inlines, Docs.concat([Docs.text(" "), printComment(comment)]))
       continue
     }
     hasLine = true
-    if (comment.ownLine) {
+    // What follows a line comment starts a line, to keep the order.
+    if (comment.ownLine || comment.kind is CommentKind.Block) {
       Arrays.push(
         mutable suffixes,
         Doc.LineSuffix(Docs.concat([Doc.HardLine, printComment(comment)])),
@@ -901,6 +916,34 @@ export function moveDanglingToEdges(
   return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
 }
 
+export function moveTrailingToDangling(
+  printer: Printer,
+  anchor: string,
+): Printer from printer uses alloc {
+  // A node that prints its dangling comments on lines below it keeps the comments that trail it
+  // behind them, in source order.
+  let attached: Map<string, Array<Attached>> = Map {}
+  for (const key of Arrays.values(Maps.keys(printer.trivia.attached))) {
+    if (key != anchor) {
+      attached[key] = getAttached(printer, key)
+      continue
+    }
+    let moved: Array<Attached> = []
+    for (const item of Arrays.values(getAttached(printer, key))) {
+      if (item.placement is Placement.Trailing) {
+        Arrays.push(mutable moved, Attached {
+          comment: item.comment,
+          placement: Placement.Dangling,
+        })
+      } else {
+        Arrays.push(mutable moved, item)
+      }
+    }
+    attached[key] = moved
+  }
+  return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
+}
+
 export function hasLineCommentBeforeLast(printer: Printer, anchor: string): bool uses alloc {
   let seenLine = false
   for (const attached of Arrays.values(getAttached(printer, anchor))) {
@@ -912,6 +955,18 @@ export function hasLineCommentBeforeLast(printer: Printer, anchor: string): bool
     }
     if (!(printer.trivia.comments[attached.comment].kind is CommentKind.Block)) {
       seenLine = true
+    }
+  }
+  return false
+}
+
+export function hasDanglingLineComment(printer: Printer, anchor: string): bool uses alloc {
+  for (const attached of Arrays.values(getAttached(printer, anchor))) {
+    if (
+      attached.placement is Placement.Dangling &&
+        !(printer.trivia.comments[attached.comment].kind is CommentKind.Block)
+    ) {
+      return true
     }
   }
   return false
@@ -947,7 +1002,7 @@ export function printBracketed(
   return Docs.group(
     Docs.concat([
       Docs.text(open),
-      Docs.indent(Docs.concat([Doc.SoftLine, document])),
+      Docs.indent(Docs.concat([Doc.OpenSoftLine, document])),
       Doc.SoftLine,
       Docs.text(close),
     ]),

@@ -44,6 +44,7 @@ import {
   moveDanglingToEdges,
   printBracketed,
   hoistTrailingComments,
+  hoistTrailingCommentsBefore,
   hasTrailingLineCommentBefore,
   adoptTrailingComments,
   printLeadingComments,
@@ -53,6 +54,8 @@ import {
   hasLeading,
   hasTrailing,
   hasCommentInParens,
+  getCommentStartBefore,
+  getStartOffset,
   trailingComma,
   printUses,
 } from "narrac/tools/fmtprinter"
@@ -306,7 +309,7 @@ function printEmptyBraces(
   if (hasAttached(printer, anchor)) {
     return createConcat([
       createText(open),
-      createIndent(createConcat([Document.HardLine, printDangling(printer, anchor)])),
+      createIndent(createConcat([Document.OpenLine, printDangling(printer, anchor)])),
       Document.HardLine,
       createText(close),
     ])
@@ -657,6 +660,51 @@ function printBinaryChain(
       }
     }
   }
+  // A line comment inside an operand, behind a name or a dot, waits for the end of the line instead
+  // of breaking the chain: when the comment is written after the chain it leaves the chain as it is.
+  let active = copy(printer)
+  let inlines: Array<Document> = []
+  let suffixes: Array<Document> = []
+  let hasLine = false
+  let hoistedCount = 0
+  let operands: Array<Expr> = [first]
+  for (let index = Arrays.length(rights) - 1; index >= 0; index--) {
+    Arrays.push(mutable operands, rights[index])
+  }
+  for (const operand of Arrays.values(operands)) {
+    let spineNode = operand
+    while (true) {
+      const child = getSpineChild(spineNode)
+      if (child is None) {
+        break
+      }
+      // The comments inside a bracket stay there.
+      let limit = 2147483647
+      if (spineNode is Expr.CallExpr(_, bracketPos, _, _, _)) {
+        limit = getOffset(printer.source, bracketPos)
+      } else if (spineNode is Expr.IndexExpr(_, bracketPos, _, _)) {
+        limit = getOffset(printer.source, bracketPos)
+      }
+      spineNode = child.value
+      const key = getIdKey(getExprId(spineNode))
+      if (hasTrailingLineCommentBefore(active, key, limit)) {
+        const hoisted = hoistTrailingCommentsBefore(active, key, limit)
+        active = hoisted.printer
+        Arrays.push(mutable inlines, hoisted.inline)
+        Arrays.push(mutable suffixes, hoisted.suffix)
+        hoistedCount += hoisted.count
+        hasLine = true
+      }
+    }
+  }
+  // Another comment in the chain would come out before a comment that waits for the end of the
+  // line, so the comments stay where they are unless the hoisted ones are all of them.
+  if (hasLine && hoistedCount != countCommentsIn(printer, expression)) {
+    active = copy(printer)
+    inlines = []
+    suffixes = []
+    hasLine = false
+  }
   // indentRest false leaves the operands after the first at the indentation of the caller, for a
   // chain that is already indented, such as an arrow function body.
   let rest: Array<Document> = []
@@ -664,16 +712,43 @@ function printBinaryChain(
     Arrays.push(mutable rest, createText(" "))
     Arrays.push(mutable rest, createText(operators[index]))
     Arrays.push(mutable rest, Document.Line)
-    Arrays.push(mutable rest, printWithMinimum(printer, rights[index], precedence + 1))
+    Arrays.push(mutable rest, printWithMinimum(active, rights[index], precedence + 1))
   }
-  if (!indentRest) {
-    return createGroup(
-      createConcat([printWithMinimum(printer, first, precedence), createConcat(rest)]),
-    )
+  let indented = createConcat(rest)
+  if (indentRest) {
+    indented = createIndent(createConcat(rest))
   }
-  return createGroup(
-    createConcat([printWithMinimum(printer, first, precedence), createIndent(createConcat(rest))]),
-  )
+  const chain = createGroup(createConcat([printWithMinimum(active, first, precedence), indented]))
+  if (!hasLine) {
+    return chain
+  }
+  return createConcat([chain, createConcat(inlines), createConcat(suffixes), Document.BreakParent])
+}
+
+function countCommentsIn(printer: Printer, expression: Expr): int uses alloc {
+  const end = printer.trivia.ends[getIdKey(getExprId(expression))]
+  if (end is None) {
+    return -1
+  }
+  const startOffset = getStartOffset(printer, expression)
+  const endOffset = getOffset(printer.source, end.value)
+  let count = 0
+  for (const commentStart of Arrays.values(printer.commentStarts)) {
+    if (commentStart >= startOffset && commentStart < endOffset) {
+      count++
+    }
+  }
+  return count
+}
+
+function getSpineChild(expression: Expr): Option<Expr> from expression {
+  // The operand that comes first in the source, below a call, a field or an index.
+  return match (expression) {
+    Expr.CallExpr(_, _, callee, _, _) => Some(callee)
+    Expr.FieldExpr(_, _, target, _) => Some(target)
+    Expr.IndexExpr(_, _, target, _) => Some(target)
+    _ => None
+  }
 }
 
 function isPlainBlock(expression: Expr): bool {
@@ -752,8 +827,8 @@ function getFlatWidth(document: Document, limit: int): int {
     Document.Concat(parts) => getPartsWidth(parts, limit)
     Document.Indent(contents) | Document.Group(contents, _) => getFlatWidth(contents, limit)
     Document.Line => 1
-    Document.SoftLine => 0
-    Document.HardLine => limit + 1
+    Document.SoftLine | Document.OpenSoftLine => 0
+    Document.HardLine | Document.OpenLine => limit + 1
     Document.IfBreak(_, flat, _) => getFlatWidth(flat, limit)
     Document.LineSuffix(_) | Document.BreakParent => 0
   }
@@ -1058,13 +1133,20 @@ function isBracketed(printer: Printer, expression: Expr): bool {
     return false
   }
   let offset = getOffset(printer.source, pos) - 1
-  while (
-    offset >= 0 &&
-      (Str.byteAt(printer.source, offset) == 32 ||
+  // Blanks and comments between the bracket and the key do not count.
+  while (offset >= 0) {
+    const commentStart = getCommentStartBefore(printer, offset + 1)
+    if (commentStart >= 0) {
+      offset = commentStart - 1
+    } else if (
+      Str.byteAt(printer.source, offset) == 32 ||
         Str.byteAt(printer.source, offset) == 9 ||
-        Str.byteAt(printer.source, offset) == 10)
-  ) {
-    offset--
+        Str.byteAt(printer.source, offset) == 10
+    ) {
+      offset--
+    } else {
+      break
+    }
   }
   return offset >= 0 && Str.byteAt(printer.source, offset) == 91
 }
@@ -1337,6 +1419,35 @@ function printAlternatives(
   alternatives: Array<Pattern>,
 ): Document from printer uses alloc {
   // One line when it fits, otherwise each further alternative on its own line, starting with a bar.
+  // A line comment inside the last alternative waits for the end of the line instead of breaking
+  // the alternatives, as it does when it is written after them.
+  const lastIndex = Arrays.length(alternatives) - 1
+  const lastKey = getIdKey(getPatternId(alternatives[lastIndex]))
+  let active = copy(printer)
+  if (isLeafPattern(alternatives[lastIndex]) && hasDangling(active, lastKey)) {
+    active = moveDanglingToEdges(active, lastKey)
+  }
+  let hoistedInline = createConcat([])
+  let hoistedSuffix = createConcat([])
+  let hasLine = false
+  if (hasTrailingLineCommentBefore(active, lastKey, 2147483647)) {
+    const hoisted = hoistTrailingComments(active, lastKey)
+    active = hoisted.printer
+    hoistedInline = hoisted.inline
+    hoistedSuffix = hoisted.suffix
+    hasLine = true
+  }
+  const alternativesDocument = printAlternativeList(active, alternatives)
+  if (!hasLine) {
+    return alternativesDocument
+  }
+  return createConcat([alternativesDocument, hoistedInline, hoistedSuffix, Document.BreakParent])
+}
+
+function printAlternativeList(
+  printer: Printer,
+  alternatives: Array<Pattern>,
+): Document from printer uses alloc {
   let rest: Array<Document> = []
   for (const index of Ranges.between(1, Arrays.length(alternatives))) {
     // A comment before an alternative stays before its bar.

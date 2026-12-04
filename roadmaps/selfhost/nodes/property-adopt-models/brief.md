@@ -1,7 +1,7 @@
 ---
 id: property-adopt-models
 title: "std model tests on std/test/property"
-status: active
+status: done
 priority: should
 type: refactor
 story: batch-29

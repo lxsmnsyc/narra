@@ -1,15 +1,15 @@
 // Model-based test of Array and the std/array functions. Random operation lists run against an
 // Array<int> and against a model made only by copying into a new array on every change. Every
 // result and the final contents must match. A mismatch prints the seed and the shortest operation
-// list found by dropping operations.
+// list std/test/property finds.
 //
 // NARRA_MODEL_ROUNDS sets the number of lists (default 150), NARRA_MODEL_SEED the first seed.
 import * as Arrays from "std/array"
 import * as Env from "std/env"
 import * as Int from "std/int"
 import * as Options from "std/option"
-import * as Random from "std/random"
 import * as Ranges from "std/range"
+import * as Property from "std/test/property"
 
 const PUSH = 0
 const POP = 1
@@ -86,40 +86,38 @@ function describeOperations(operations: Array<Operation>): string uses alloc {
   return text
 }
 
-function pickNumber(mutable random: Random.Random, low: int, high: int): int {
-  return Options.withDefault(Random.nextInt(mutable random, low, high), low)
+function drawOperation(draw: Property.Draw, valueRange: int): Operation uses alloc {
+  const kind = Property.int(draw, 0, KIND_COUNT)
+  let first = Property.int(draw, 0, valueRange)
+  let second = Property.int(draw, 0, valueRange)
+  // Indexes and lengths are small so they land inside, on and past the end of the array.
+  if (
+    kind == TRUNCATE ||
+      kind == SLICE ||
+      kind == SET_INDEX ||
+      kind == READ_INDEX ||
+      kind == FILLED ||
+      kind == WITH_CAPACITY
+  ) {
+    first = Property.int(draw, -2, 40)
+  }
+  if (kind == SLICE) {
+    second = Property.int(draw, -2, 40)
+  }
+  if (kind == FILLED || kind == WITH_CAPACITY) {
+    second = Property.int(draw, 0, 40)
+  }
+  return Operation { kind: kind, first: first, second: second }
 }
 
-function generateOperations(seed: int): Array<Operation> uses alloc {
-  let random = Random.seeded(seed)
-  const valueRanges = [5, 30, 1000]
-  const valueRange = valueRanges[pickNumber(mutable random, 0, 3)]
-  const count = pickNumber(mutable random, 1, 600)
-  let operations: Array<Operation> = []
-  for (const _ of Ranges.upTo(count)) {
-    const kind = pickNumber(mutable random, 0, KIND_COUNT)
-    let first = pickNumber(mutable random, 0, valueRange)
-    let second = pickNumber(mutable random, 0, valueRange)
-    // Indexes and lengths are small so they land inside, on and past the end of the array.
-    if (
-      kind == TRUNCATE ||
-        kind == SLICE ||
-        kind == SET_INDEX ||
-        kind == READ_INDEX ||
-        kind == FILLED ||
-        kind == WITH_CAPACITY
-    ) {
-      first = pickNumber(mutable random, -2, 40)
-    }
-    if (kind == SLICE) {
-      second = pickNumber(mutable random, -2, 40)
-    }
-    if (kind == FILLED || kind == WITH_CAPACITY) {
-      second = pickNumber(mutable random, 0, 40)
-    }
-    Arrays.push(mutable operations, Operation { kind: kind, first: first, second: second })
-  }
-  return operations
+function drawOperations(draw: Property.Draw): Array<Operation> uses alloc {
+  const valueRange = Property.pick(draw, [5, 30, 1000])
+  // One flat list, so lengths spread over 0..600 and average about 300.
+  return Property.list(
+    draw,
+    (item: Property.Draw) => drawOperation(item, valueRange),
+    maxLength: 600,
+  )
 }
 
 function lastDigit(value: int): int {
@@ -357,30 +355,6 @@ function runOperations(operations: Array<Operation>): Option<string> uses alloc 
   return None
 }
 
-function shrinkOperations(operations: Array<Operation>): Array<Operation> uses alloc {
-  let current = copy(operations)
-  let changed = true
-  while (changed) {
-    changed = false
-    let index = 0
-    while (index < Arrays.length(current)) {
-      let candidate: Array<Operation> = []
-      for (const #[position, operation] of Arrays.entries(current)) {
-        if (position != index) {
-          Arrays.push(mutable candidate, copy(operation))
-        }
-      }
-      if (runOperations(candidate) is Some(_)) {
-        current = copy(candidate)
-        changed = true
-      } else {
-        index++
-      }
-    }
-  }
-  return current
-}
-
 function readNumber(name: string, fallback: int): int uses io, alloc {
   if (Env.get(name) is Some(text)) {
     if (Int.parse(text, 10) is Ok(number)) {
@@ -393,17 +367,18 @@ function readNumber(name: string, fallback: int): int uses io, alloc {
 export function run(args: Array<string>): int uses io, alloc {
   const rounds = readNumber("NARRA_MODEL_ROUNDS", 150)
   const firstSeed = readNumber("NARRA_MODEL_SEED", 1)
-  for (const round of Ranges.upTo(rounds)) {
-    const seed = firstSeed + round
-    const operations = generateOperations(seed)
-    if (runOperations(operations) is Some(_)) {
-      const shortest = shrinkOperations(operations)
-      print(`array model mismatch, seed ${Int.toString(seed)}`)
-      print(`replay: NARRA_MODEL_SEED=${Int.toString(seed)} NARRA_MODEL_ROUNDS=1`)
-      print(describeOperations(shortest))
-      print(Options.withDefault(runOperations(shortest), ""))
-      return 1
-    }
+  const failure = Property.search(
+    drawOperations,
+    (operations: Array<Operation>) => runOperations(operations) is None,
+    rounds: rounds,
+    seed: firstSeed,
+  )
+  if (failure is Some(found)) {
+    print(`array model mismatch, seed ${Int.toString(found.seed)}`)
+    print(`replay: NARRA_MODEL_SEED=${Int.toString(found.seed)} NARRA_MODEL_ROUNDS=1`)
+    print(describeOperations(found.value))
+    print(Options.withDefault(runOperations(found.value), ""))
+    return 1
   }
   print(`array model ok, ${Int.toString(rounds)} lists`)
   return 0

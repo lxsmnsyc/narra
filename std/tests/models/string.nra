@@ -4,7 +4,7 @@
 // equal the model's, and the query operation checks length, charCount, chars, contains, indexOf,
 // lastIndexOf, startsWith, endsWith, replace, split and join, trim, padStart, padEnd, slice,
 // sliceFrom, repeat, charAt and nextChar against the model. A mismatch prints the seed and the
-// shortest operation list found by dropping operations.
+// shortest operation list std/test/property finds.
 //
 // NARRA_MODEL_ROUNDS sets the number of lists (default 150), NARRA_MODEL_SEED the first seed.
 import * as Arrays from "std/array"
@@ -12,9 +12,9 @@ import * as Char from "std/char"
 import * as Env from "std/env"
 import * as Int from "std/int"
 import * as Options from "std/option"
-import * as Random from "std/random"
 import * as Ranges from "std/range"
 import * as Str from "std/string"
+import * as Property from "std/test/property"
 
 const APPEND = 0
 const APPEND_CHAR = 1
@@ -78,30 +78,20 @@ function describeOperations(operations: Array<Operation>): string uses alloc {
   return text
 }
 
-function pickNumber(mutable random: Random.Random, low: int, high: int): int {
-  return Options.withDefault(Random.nextInt(mutable random, low, high), low)
+function drawOperation(draw: Property.Draw): Operation uses alloc {
+  const kind = Property.int(draw, 0, KIND_COUNT)
+  let piece = Property.int(draw, 0, Arrays.length(PIECES))
+  if (kind == APPEND_CHAR) {
+    piece = Property.int(draw, 0, Arrays.length(CHARACTERS))
+  }
+  const first = Property.int(draw, -1, 40)
+  const second = Property.int(draw, -1, 40)
+  return Operation { kind: kind, piece: piece, first: first, second: second }
 }
 
-function generateOperations(seed: int): Array<Operation> uses alloc {
-  let random = Random.seeded(seed)
-  const count = pickNumber(mutable random, 1, 120)
-  let operations: Array<Operation> = []
-  for (const _ of Ranges.upTo(count)) {
-    const kind = pickNumber(mutable random, 0, KIND_COUNT)
-    let piece = pickNumber(mutable random, 0, Arrays.length(PIECES))
-    if (kind == APPEND_CHAR) {
-      piece = pickNumber(mutable random, 0, Arrays.length(CHARACTERS))
-    }
-    const first = pickNumber(mutable random, -1, 40)
-    const second = pickNumber(mutable random, -1, 40)
-    Arrays.push(mutable operations, Operation {
-      kind: kind,
-      piece: piece,
-      first: first,
-      second: second,
-    })
-  }
-  return operations
+function drawOperations(draw: Property.Draw): Array<Operation> uses alloc {
+  // One flat list, so lengths spread over 0..120 and average about 60.
+  return Property.list(draw, drawOperation, maxLength: 120)
 }
 
 function codeToChar(code: int): char {
@@ -489,30 +479,6 @@ function runOperations(operations: Array<Operation>): Option<string> uses alloc 
   return None
 }
 
-function shrinkOperations(operations: Array<Operation>): Array<Operation> uses alloc {
-  let current = copy(operations)
-  let changed = true
-  while (changed) {
-    changed = false
-    let index = 0
-    while (index < Arrays.length(current)) {
-      let candidate: Array<Operation> = []
-      for (const #[position, operation] of Arrays.entries(current)) {
-        if (position != index) {
-          Arrays.push(mutable candidate, copy(operation))
-        }
-      }
-      if (runOperations(candidate) is Some(_)) {
-        current = copy(candidate)
-        changed = true
-      } else {
-        index++
-      }
-    }
-  }
-  return current
-}
-
 function readNumber(name: string, fallback: int): int uses io, alloc {
   if (Env.get(name) is Some(text)) {
     if (Int.parse(text, 10) is Ok(number)) {
@@ -525,17 +491,18 @@ function readNumber(name: string, fallback: int): int uses io, alloc {
 export function run(args: Array<string>): int uses io, alloc {
   const rounds = readNumber("NARRA_MODEL_ROUNDS", 150)
   const firstSeed = readNumber("NARRA_MODEL_SEED", 1)
-  for (const round of Ranges.upTo(rounds)) {
-    const seed = firstSeed + round
-    const operations = generateOperations(seed)
-    if (runOperations(operations) is Some(_)) {
-      const shortest = shrinkOperations(operations)
-      print(`string model mismatch, seed ${Int.toString(seed)}`)
-      print(`replay: NARRA_MODEL_SEED=${Int.toString(seed)} NARRA_MODEL_ROUNDS=1`)
-      print(describeOperations(shortest))
-      print(Options.withDefault(runOperations(shortest), ""))
-      return 1
-    }
+  const failure = Property.search(
+    drawOperations,
+    (operations: Array<Operation>) => runOperations(operations) is None,
+    rounds: rounds,
+    seed: firstSeed,
+  )
+  if (failure is Some(found)) {
+    print(`string model mismatch, seed ${Int.toString(found.seed)}`)
+    print(`replay: NARRA_MODEL_SEED=${Int.toString(found.seed)} NARRA_MODEL_ROUNDS=1`)
+    print(describeOperations(found.value))
+    print(Options.withDefault(runOperations(found.value), ""))
+    return 1
   }
   print(`string model ok, ${Int.toString(rounds)} lists`)
   return 0

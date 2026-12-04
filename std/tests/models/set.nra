@@ -1,17 +1,16 @@
 // Model-based test of Set. Random operation lists run against a Set<int> and against a model: an
 // array of the distinct values in the order they were added, searched linearly. Every result and
-// the final contents must match. A mismatch prints the seed and the shortest operation list found
-// by dropping operations.
+// the final contents must match. A mismatch prints the seed and the shortest operation list
+// std/test/property finds.
 //
 // NARRA_MODEL_ROUNDS sets the number of lists (default 150), NARRA_MODEL_SEED the first seed.
 import * as Arrays from "std/array"
 import * as Env from "std/env"
 import * as Int from "std/int"
 import * as Options from "std/option"
-import * as Random from "std/random"
-import * as Ranges from "std/range"
 import * as Sets from "std/set"
 import { Set } from "std/set"
+import * as Property from "std/test/property"
 
 const ADD = 0
 const REMOVE = 1
@@ -26,10 +25,12 @@ const KIND_COUNT = 8
 struct Operation {
   kind: int
   key: int
+  other: Array<int>
 }
 
 function describeOperation(operation: Operation): string uses alloc {
   const key = Int.toString(operation.key)
+  const other = describeValues(operation.other)
   if (operation.kind == ADD) {
     return `add(${key})`
   }
@@ -43,13 +44,13 @@ function describeOperation(operation: Operation): string uses alloc {
     return "clear()"
   }
   if (operation.kind == UNION) {
-    return `union(other ${key})`
+    return `union(other ${other})`
   }
   if (operation.kind == INTERSECTION) {
-    return `intersection(other ${key})`
+    return `intersection(other ${other})`
   }
   if (operation.kind == DIFFERENCE) {
-    return `difference(other ${key})`
+    return `difference(other ${other})`
   }
   return `copyThenAdd(${key})`
 }
@@ -62,33 +63,24 @@ function describeOperations(operations: Array<Operation>): string uses alloc {
   return text
 }
 
-function generateOperations(seed: int): Array<Operation> uses alloc {
-  let random = Random.seeded(seed)
-  const keyRanges = [3, 8, 40, 300]
-  const keyRange = keyRanges[Options.withDefault(Random.nextInt(mutable random, 0, 4), 0)]
-  const count = Options.withDefault(Random.nextInt(mutable random, 1, 700), 1)
-  let operations: Array<Operation> = []
-  for (const _ of Ranges.upTo(count)) {
-    const kind = Options.withDefault(Random.nextInt(mutable random, 0, KIND_COUNT), 0)
-    let key = Options.withDefault(Random.nextInt(mutable random, 0, keyRange), 0)
-    // For the three set operations, key is the seed of a small second set.
-    if (kind >= UNION && kind <= DIFFERENCE) {
-      key = Options.withDefault(Random.nextInt(mutable random, 0, 100000), 0)
-    }
-    Arrays.push(mutable operations, Operation { kind: kind, key: key })
+function drawOperation(draw: Property.Draw, keyRange: int): Operation uses alloc {
+  const kind = Property.int(draw, 0, KIND_COUNT)
+  // For the three set operations, other is a small second set drawn from the tape.
+  if (kind >= UNION && kind <= DIFFERENCE) {
+    const other = Property.list(
+      draw,
+      (item: Property.Draw) => Property.int(item, 0, keyRange),
+      maxLength: 24,
+    )
+    return Operation { kind: kind, key: 0, other: other }
   }
-  return operations
+  return Operation { kind: kind, key: Property.int(draw, 0, keyRange), other: [] }
 }
 
-function buildOtherValues(seed: int, keyRange: int): Array<int> uses alloc {
-  // The set and the model both start from these values.
-  let random = Random.seeded(seed)
-  let values: Array<int> = []
-  const count = Options.withDefault(Random.nextInt(mutable random, 0, 12), 0)
-  for (const _ of Ranges.upTo(count)) {
-    Arrays.push(mutable values, Options.withDefault(Random.nextInt(mutable random, 0, keyRange), 0))
-  }
-  return values
+function drawOperations(draw: Property.Draw): Array<Operation> uses alloc {
+  const keyRange = Property.pick(draw, [3, 8, 40, 300])
+  // One flat list, so lengths spread over 0..700 and average about 350.
+  return Property.list(draw, (item: Property.Draw) => drawOperation(item, keyRange), maxLength: 700)
 }
 
 function modelAdd(model: Array<int>, value: int): Array<int> uses alloc {
@@ -208,9 +200,8 @@ function runOperations(operations: Array<Operation>): Option<string> uses alloc 
       set = Sets.create()
       model = []
     } else if (operation.kind >= UNION && operation.kind <= DIFFERENCE) {
-      const otherValues = buildOtherValues(operation.key, 12)
-      const other = buildSet(otherValues)
-      const otherModel = modelUnion([], otherValues)
+      const other = buildSet(operation.other)
+      const otherModel = modelUnion([], operation.other)
       if (operation.kind == UNION) {
         set = Sets.union(set, other)
         model = modelUnion(model, otherModel)
@@ -238,30 +229,6 @@ function runOperations(operations: Array<Operation>): Option<string> uses alloc 
   return None
 }
 
-function shrinkOperations(operations: Array<Operation>): Array<Operation> uses alloc {
-  let current = copy(operations)
-  let changed = true
-  while (changed) {
-    changed = false
-    let index = 0
-    while (index < Arrays.length(current)) {
-      let candidate: Array<Operation> = []
-      for (const #[position, operation] of Arrays.entries(current)) {
-        if (position != index) {
-          Arrays.push(mutable candidate, copy(operation))
-        }
-      }
-      if (runOperations(candidate) is Some(_)) {
-        current = copy(candidate)
-        changed = true
-      } else {
-        index++
-      }
-    }
-  }
-  return current
-}
-
 function readNumber(name: string, fallback: int): int uses io, alloc {
   if (Env.get(name) is Some(text)) {
     if (Int.parse(text, 10) is Ok(number)) {
@@ -274,17 +241,18 @@ function readNumber(name: string, fallback: int): int uses io, alloc {
 export function run(args: Array<string>): int uses io, alloc {
   const rounds = readNumber("NARRA_MODEL_ROUNDS", 150)
   const firstSeed = readNumber("NARRA_MODEL_SEED", 1)
-  for (const round of Ranges.upTo(rounds)) {
-    const seed = firstSeed + round
-    const operations = generateOperations(seed)
-    if (runOperations(operations) is Some(_)) {
-      const shortest = shrinkOperations(operations)
-      print(`set model mismatch, seed ${Int.toString(seed)}`)
-      print(`replay: NARRA_MODEL_SEED=${Int.toString(seed)} NARRA_MODEL_ROUNDS=1`)
-      print(describeOperations(shortest))
-      print(Options.withDefault(runOperations(shortest), ""))
-      return 1
-    }
+  const failure = Property.search(
+    drawOperations,
+    (operations: Array<Operation>) => runOperations(operations) is None,
+    rounds: rounds,
+    seed: firstSeed,
+  )
+  if (failure is Some(found)) {
+    print(`set model mismatch, seed ${Int.toString(found.seed)}`)
+    print(`replay: NARRA_MODEL_SEED=${Int.toString(found.seed)} NARRA_MODEL_ROUNDS=1`)
+    print(describeOperations(found.value))
+    print(Options.withDefault(runOperations(found.value), ""))
+    return 1
   }
   print(`set model ok, ${Int.toString(rounds)} lists`)
   return 0

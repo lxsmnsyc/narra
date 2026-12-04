@@ -545,6 +545,7 @@ function attachComments(
 ): Map<string, Array<Attached>> uses alloc {
   let attached: Map<string, Array<Attached>> = Map {}
   let previousLeading = ""
+  let previousTrailing = ""
   for (const commentIndex of Ranges.upTo(Arrays.length(comments))) {
     const comment = comments[commentIndex]
     // descend to the deepest node that contains the comment
@@ -594,11 +595,21 @@ function attachComments(
     //   own line: leading of the following node, else trailing of the preceding one, else dangling on the enclosing node.
     //   end of line: trailing of the preceding node, else leading of the following one, else dangling.
     //   code follows on the line: leading of the following node, else trailing of the preceding one, else dangling.
-    if (following != "" && (isInFollowingParens || followsOpenBracket(lines, comment))) {
-      // Inside the parentheses of the next node, a comment leads it, whichever way the line ends.
+    if (
+      following != "" &&
+        (following == previousLeading || isInFollowingParens || followsOpenBracket(lines, comment))
+    ) {
+      // Inside the parentheses of the next node, a comment leads it, whichever way the line ends. After a comment that leads it, this one leads it too, to keep the order.
       addAttached(mutable attached, following, commentIndex, Placement.Leading)
     } else if (comment.ownLine) {
-      if (following != "") {
+      // A block comment inside the parentheses of the preceding node, after a comment that trails
+      // it, trails it too, to keep the order.
+      const staysBehind =
+        isInPrecedingParens &&
+          preceding != "" &&
+          preceding == previousTrailing &&
+          comment.kind is CommentKind.Block
+      if (following != "" && !staysBehind) {
         addAttached(mutable attached, following, commentIndex, Placement.Leading)
       } else if (preceding != "") {
         addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
@@ -627,6 +638,16 @@ function attachComments(
         addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
       } else {
         addAttached(mutable attached, scopeKey, commentIndex, Placement.Dangling)
+      }
+    }
+    // Remember the node this comment trails, if any.
+    previousTrailing = ""
+    if (preceding != "") {
+      if (attached[preceding] is Some(list)) {
+        const last = list[Arrays.length(list) - 1]
+        if (last.comment == commentIndex && last.placement is Placement.Trailing) {
+          previousTrailing = preceding
+        }
       }
     }
     // Remember the node this comment leads, if any.

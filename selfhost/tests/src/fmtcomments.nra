@@ -3,12 +3,14 @@
 // comment texts and order, the tree). The node a comment is attached to is
 // not compared, because a comment moved to a line of its own attaches to
 // another node. The gaps are the starts of the tokens in `narrac <file>`; the
-// comments are `/* c */` and `// c` plus a line end. A line comment that
-// changes the tree (it ends a statement) is skipped. The samples are those of
-// testdata/fmt and a seeded pick of the other testdata files; of each, a seeded
-// pick of gaps is tried. NARRA_FMT_COMMENTS_SEED sets the base seed and
-// NARRA_FMT_COMMENTS_GAPS the gaps per file. The `known-failures` case checks
-// every entry of KNOWN_FAILURES directly.
+// comments are `/* c */` and `// c` plus a line end. A comment that changes the
+// tree (a line comment that ends a statement, a block comment that splits a
+// token) is skipped. The samples are those of testdata/fmt and a seeded pick of
+// the other testdata files; of each, a seeded pick of gaps is tried.
+// NARRA_FMT_COMMENTS_SEED sets the base seed and NARRA_FMT_COMMENTS_GAPS the
+// gaps per file (-1: every gap; scripts/fmt-comments-exhaustive.sh does that for
+// the comment samples). The `known-failures` case checks every entry of
+// KNOWN_FAILURES directly.
 import { filledArray, splitString, substring } from "testrunner/textops"
 import * as Arrays from "std/array"
 import * as Env from "std/env"
@@ -40,18 +42,7 @@ struct KnownFailure {
 
 // Gaps where fmt is known to fail. The key is `sample line:column style`, the
 // kind is the first line of the failure message, the group names the root cause.
-const KNOWN_FAILURES: Array<KnownFailure> = [
-  KnownFailure {
-    key: "testdata/fmt/comment_paren_ends.nra 4:4 line",
-    kind: "formatting twice differs",
-    group: "G8 (open): see the entry for the block comment at the same gap",
-  },
-  KnownFailure {
-    key: "testdata/fmt/comment_paren_ends.nra 4:4 block",
-    kind: "formatting twice differs",
-    group: "G8 (open): a block comment after the closing parenthesis of a value that holds a line comment is indented as part of the value on the first run and as part of the statement on the second",
-  },
-]
+const KNOWN_FAILURES: Array<KnownFailure> = []
 
 struct Gap {
   line: int
@@ -228,12 +219,10 @@ function checkGap(
   if (wrote is Err(message)) {
     return Err(message)
   }
-  if (style == "line") {
-    // A line comment that moves a statement end is another program.
-    const parsed = Common.runNarrac(context, ["parse", variantPath])
-    if (parsed.code != 0 || FmtStable.stripPositions(parsed.output) != originalTree) {
-      return Ok(GapOutcome { skipped: true, message: "", near: "" })
-    }
+  // A comment that splits a token or moves a statement end is another program.
+  const parsed = Common.runNarrac(context, ["parse", variantPath])
+  if (parsed.code != 0 || FmtStable.stripPositions(parsed.output) != originalTree) {
+    return Ok(GapOutcome { skipped: true, message: "", near: "" })
   }
   const checked = FmtStable.checkFormatted(context, scratch, variantPath, "", false)
   if (checked is Err(message)) {

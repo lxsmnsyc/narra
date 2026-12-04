@@ -87,6 +87,7 @@ import {
   hoistTrailingComments,
   printBracketed,
   hasCommentInParens,
+  hasLeadingLineComment,
   getStartOffset,
   getCommentStartBefore,
   getLeadingBefore,
@@ -1239,8 +1240,8 @@ function printStatementBody(printer: Printer, statement: Stmt): Doc from printer
       awaitPos,
     )
     Stmt.YieldStmt(_, value, delegate, binding) => printYield(printer, value, delegate, binding)
-    Stmt.BreakStmt(_, label) => text(getJump("break", label))
-    Stmt.ContinueStmt(_, label) => text(getJump("continue", label))
+    Stmt.BreakStmt(pos, label) => printJump(printer, pos, "break", label)
+    Stmt.ContinueStmt(pos, label) => printJump(printer, pos, "continue", label)
   }
 }
 
@@ -1249,6 +1250,32 @@ function getLabelPrefix(label: string): string uses alloc {
     return ""
   }
   return `${label}: `
+}
+
+function printJump(
+  printer: Printer,
+  pos: Pos,
+  keyword: string,
+  label: string,
+): Doc from printer uses alloc {
+  let parts: Array<Doc> = [text(getJump(keyword, label))]
+  // A comment between the keyword and the label has no node to hold it, so it follows the statement.
+  if (printer.trivia.attached[getPosKey("s", pos)] is Some(items)) {
+    for (const item of Arrays.values(items)) {
+      if (!(item.placement is Placement.Dangling)) {
+        continue
+      }
+      const comment = printer.trivia.comments[item.comment]
+      Arrays.push(
+        mutable parts,
+        Doc.LineSuffix(Docs.concat([text(" "), text(Str.trim(comment.text))])),
+      )
+      if (!(comment.kind is CommentKind.Block)) {
+        Arrays.push(mutable parts, Doc.BreakParent)
+      }
+    }
+  }
+  return Docs.concat(parts)
 }
 
 function getJump(keyword: string, label: string): string uses alloc {
@@ -1299,13 +1326,13 @@ function printYield(
     }
     return Docs.concat([
       text(`${declaration}${bound.name} = yield `),
-      printReturned(printer, value),
+      printReturned(printer, value, false),
     ])
   }
   if (delegate) {
     keyword = "yield* "
   }
-  return Docs.concat([text(keyword), printReturned(printer, value)])
+  return Docs.concat([text(keyword), printReturned(printer, value, false)])
 }
 
 function printCompoundAssign(
@@ -1322,10 +1349,17 @@ function printCompoundAssign(
   return Docs.concat([targetDoc, printAssigned(printer, operator, value)])
 }
 
-function printReturned(printer: Printer, value: Expr): Doc from printer uses alloc {
+function printReturned(
+  printer: Printer,
+  value: Expr,
+  endsOnNewline: bool,
+): Doc from printer uses alloc {
   const document = printer.printExpression(printer, value)
   // Parentheses that hold a comment stay and break, so the comment stays inside.
-  if (hasCommentInParens(printer, value)) {
+  // After `return`, a line break ends the statement, so a comment before the value needs them too.
+  if (
+    hasCommentInParens(printer, value) || (endsOnNewline && hasLeadingLineComment(printer, value))
+  ) {
     return printBracketed("(", document, ")")
   }
   return document
@@ -1333,7 +1367,7 @@ function printReturned(printer: Printer, value: Expr): Doc from printer uses all
 
 function printReturn(printer: Printer, value: Option<Expr>): Doc from printer uses alloc {
   if (value is Some(returned)) {
-    return Docs.concat([text("return "), printReturned(printer, returned)])
+    return Docs.concat([text("return "), printReturned(printer, returned, true)])
   }
   return text("return")
 }
@@ -1617,10 +1651,16 @@ function printFor(
       text(" ("),
     ])
   }
+  // A comment inside the loop head that no part of it holds moves to the lines above the loop.
+  let above = empty()
+  if (hasDangling(active, getPosKey("s", pos))) {
+    above = Docs.concat([printDangling(active, getPosKey("s", pos)), Doc.HardLine])
+  }
   // A comment before the `)` stays inside the header, on a line of its own.
   const iterableDocument = active.printExpression(active, iterable)
   if (!hasTrailing(active, getIdKey(getExprId(iterable)))) {
     return Docs.concat([
+      above,
       taken.prefix,
       opening,
       head,
@@ -1640,7 +1680,7 @@ function printFor(
       text(") "),
     ]),
   )
-  return Docs.concat([taken.prefix, header, printBlock(active, loopBody)])
+  return Docs.concat([above, taken.prefix, header, printBlock(active, loopBody)])
 }
 
 function takeTernaryComments(

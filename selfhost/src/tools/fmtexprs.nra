@@ -50,12 +50,15 @@ import {
   printLeadingComments,
   removeComments,
   getLeadingBefore,
+  getStartOffset,
   hasDangling,
   hasLeading,
   hasTrailing,
   hasCommentInParens,
   getCommentStartBefore,
-  getStartOffset,
+  getTrailingLineEnd,
+  moveLeadingToTrailing,
+  getTrailingLineStart,
   trailingComma,
   printUses,
 } from "narrac/tools/fmtprinter"
@@ -350,7 +353,22 @@ function printKeptParentheses(
       body = printConditional(printer, block, true, true)
     }
   }
-  return printBracketed("(", withComments(printer, getIdKey(getExprId(expression)), body), ")")
+  const key = getIdKey(getExprId(expression))
+  // A comment before the opening parenthesis stays before it.
+  const outside = getLeadingBefore(printer, key, getStartOffset(printer, expression))
+  if (Arrays.length(outside) == 0) {
+    return printBracketed("(", withComments(printer, key, body), ")")
+  }
+  let inside: Array<int> = []
+  for (const comment of Arrays.values(getLeadingBefore(printer, key, 2147483647))) {
+    if (!Arrays.contains(outside, comment)) {
+      Arrays.push(mutable inside, comment)
+    }
+  }
+  return createConcat([
+    printLeadingComments(removeComments(printer, key, inside), key),
+    printBracketed("(", withComments(removeComments(printer, key, outside), key, body), ")"),
+  ])
 }
 
 function printOperand(printer: Printer, expression: Expr): Document from printer uses alloc {
@@ -394,6 +412,7 @@ function printExpressionBody(
     )
     Expr.CallExpr(id, pos, callee, typeArguments, arguments) => printCall(
       printer,
+      expression,
       id,
       pos,
       callee,
@@ -448,6 +467,7 @@ function getLiteralText(
 
 function printCall(
   printer: Printer,
+  call: Expr,
   callId: int,
   openPos: Pos,
   callee: Expr,
@@ -467,7 +487,7 @@ function printCall(
       getOffset(printer.source, openPos),
       Placement.Dangling,
     )
-    return printCallParts(adopted, callId, openPos, callee, typeArguments, arguments)
+    return printCallParts(adopted, call, callId, callee, typeArguments, arguments)
   }
   const adopted = adoptTrailingComments(
     printer,
@@ -476,37 +496,51 @@ function printCall(
     getOffset(printer.source, openPos),
     Placement.Leading,
   )
-  return printCallParts(adopted, callId, openPos, callee, typeArguments, arguments)
+  return printCallParts(adopted, call, callId, callee, typeArguments, arguments)
 }
 
 function printCallParts(
   printer: Printer,
+  call: Expr,
   callId: int,
-  openPos: Pos,
   callee: Expr,
   typeArguments: Array<TypeExpr>,
   arguments: Array<Arg>,
 ): Document from printer uses alloc {
-  // A line comment between the callee and its parentheses ends the line, so the parentheses
-  // start the next one.
-  let separator = createConcat([])
-  if (
-    hasTrailingLineCommentBefore(
-      printer,
-      getIdKey(getExprId(callee)),
-      getOffset(printer.source, openPos),
-    )
-  ) {
-    separator = createIndent(Document.HardLine)
+  let active = copy(printer)
+  if (hasSpineLineComment(printer, call)) {
+    // The comments behind the callee wait for the end of the line after the call, unless the call
+    // holds comments after the first of them, which would come out before it.
+    const hoisted = hoistSpineComments(printer, call)
+    if (endsWithHoisted(printer, call, hoisted.start, hoisted.count)) {
+      return createConcat([
+        printWithMinimum(hoisted.printer, callee, PRIMARY_PRECEDENCE),
+        printTypeArguments(hoisted.printer, typeArguments),
+        printArguments(hoisted.printer, arguments),
+        hoisted.inline,
+        hoisted.suffix,
+        Document.BreakParent,
+      ])
+    }
+    // Otherwise they move into the parentheses, where they are when the output is read again.
+    if (Arrays.length(arguments) == 0) {
+      active = moveSpineCommentsInside(printer, call, getIdKey(callId), Placement.Dangling)
+    } else {
+      active = moveSpineCommentsInside(
+        printer,
+        call,
+        getIdKey(getExprId(arguments[0].value)),
+        Placement.Leading,
+      )
+    }
   }
-  let argumentsDocument = printArguments(printer, arguments)
-  if (Arrays.length(arguments) == 0 && hasDangling(printer, getIdKey(callId))) {
-    argumentsDocument = printBracketed("(", printDangling(printer, getIdKey(callId)), ")")
+  let argumentsDocument = printArguments(active, arguments)
+  if (Arrays.length(arguments) == 0 && hasDangling(active, getIdKey(callId))) {
+    argumentsDocument = printBracketed("(", printDangling(active, getIdKey(callId)), ")")
   }
   return createConcat([
-    printWithMinimum(printer, callee, PRIMARY_PRECEDENCE),
-    printTypeArguments(printer, typeArguments),
-    separator,
+    printWithMinimum(active, callee, PRIMARY_PRECEDENCE),
+    printTypeArguments(active, typeArguments),
     argumentsDocument,
   ])
 }
@@ -572,14 +606,28 @@ function printIs(
   subject: Expr,
   pattern: Pattern,
 ): Document from printer uses alloc {
-  const hoisted = hoistTrailingComments(printer, getIdKey(getExprId(subject)))
+  // What follows a line comment behind the subject is on a line of its own, so it leads the
+  // pattern, as it does when the output is read again.
+  const subjectKey = getIdKey(getExprId(subject))
+  let source = copy(printer)
+  const lineEnd = getTrailingLineEnd(printer, subjectKey)
+  if (lineEnd >= 0) {
+    source = adoptTrailingComments(
+      printer,
+      subjectKey,
+      getIdKey(getPatternId(pattern)),
+      lineEnd,
+      Placement.Leading,
+    )
+  }
+  const hoisted = hoistTrailingComments(source, subjectKey)
   const left = printWithMinimum(hoisted.printer, subject, IS_PRECEDENCE)
   // A line comment after the subject cannot stay there, as a line break before `is` would end the
   // statement, and a block comment there would move behind `is` when formatted again. They go after
   // `is` and the pattern moves to the next line, which Narra reads (`is` ends a line like an
   // operator). A comment on the lines before the pattern gets the same layout.
-  if (hoisted.count == 0 && !hasLeading(printer, getIdKey(getPatternId(pattern)))) {
-    return createConcat([left, createText(" is "), printPattern(printer, pattern)])
+  if (hoisted.count == 0 && !hasLeading(source, getIdKey(getPatternId(pattern)))) {
+    return createConcat([left, createText(" is "), printPattern(source, pattern)])
   }
   let parts: Array<Document> = [left, createText(" is"), hoisted.inline, hoisted.suffix]
   if (hoisted.hasLine) {
@@ -667,39 +715,30 @@ function printBinaryChain(
   let suffixes: Array<Document> = []
   let hasLine = false
   let hoistedCount = 0
+  let hoistedStart = 2147483647
   let operands: Array<Expr> = [first]
   for (let index = Arrays.length(rights) - 1; index >= 0; index--) {
     Arrays.push(mutable operands, rights[index])
   }
   for (const operand of Arrays.values(operands)) {
-    let spineNode = operand
-    while (true) {
-      const child = getSpineChild(spineNode)
-      if (child is None) {
-        break
+    if (!hasSpineLineComment(active, operand)) {
+      continue
+    }
+    const spine = hoistSpineComments(active, operand)
+    if (spine.count > 0) {
+      active = spine.printer
+      Arrays.push(mutable inlines, spine.inline)
+      Arrays.push(mutable suffixes, spine.suffix)
+      hoistedCount += spine.count
+      if (spine.start < hoistedStart) {
+        hoistedStart = spine.start
       }
-      // The comments inside a bracket stay there.
-      let limit = 2147483647
-      if (spineNode is Expr.CallExpr(_, bracketPos, _, _, _)) {
-        limit = getOffset(printer.source, bracketPos)
-      } else if (spineNode is Expr.IndexExpr(_, bracketPos, _, _)) {
-        limit = getOffset(printer.source, bracketPos)
-      }
-      spineNode = child.value
-      const key = getIdKey(getExprId(spineNode))
-      if (hasTrailingLineCommentBefore(active, key, limit)) {
-        const hoisted = hoistTrailingCommentsBefore(active, key, limit)
-        active = hoisted.printer
-        Arrays.push(mutable inlines, hoisted.inline)
-        Arrays.push(mutable suffixes, hoisted.suffix)
-        hoistedCount += hoisted.count
-        hasLine = true
-      }
+      hasLine = true
     }
   }
-  // Another comment in the chain would come out before a comment that waits for the end of the
-  // line, so the comments stay where they are unless the hoisted ones are all of them.
-  if (hasLine && hoistedCount != countCommentsIn(printer, expression)) {
+  // A comment after the first one that waited would come out before it, so the comments stay where
+  // they are unless the hoisted ones are the last of the chain.
+  if (hasLine && !endsWithHoisted(printer, expression, hoistedStart, hoistedCount)) {
     active = copy(printer)
     inlines = []
     suffixes = []
@@ -725,13 +764,132 @@ function printBinaryChain(
   return createConcat([chain, createConcat(inlines), createConcat(suffixes), Document.BreakParent])
 }
 
-function countCommentsIn(printer: Printer, expression: Expr): int uses alloc {
+function endsWithHoisted(
+  printer: Printer,
+  expression: Expr,
+  start: int,
+  count: int,
+): bool uses alloc {
   const end = printer.trivia.ends[getIdKey(getExprId(expression))]
   if (end is None) {
-    return -1
+    return false
   }
-  const startOffset = getStartOffset(printer, expression)
-  const endOffset = getOffset(printer.source, end.value)
+  return countCommentsBetween(printer, start, getOffset(printer.source, end.value)) == count
+}
+
+struct SpineHoist {
+  printer: Printer
+  inline: Document // the block comments, in source order
+  suffix: Document // the line comments, in source order
+  count: int
+  start: int // offset of the first comment taken
+}
+
+function hoistSpineComments(printer: Printer, operand: Expr): SpineHoist from printer uses alloc {
+  // The line comments behind a name, a dot or a callee, outside of any bracket, wait for the end of
+  // the line, so the next part of the expression does not have to start a line.
+  let active = copy(printer)
+  let inlines: Array<Document> = []
+  let suffixes: Array<Document> = []
+  let count = 0
+  let start = 2147483647
+  let spineNode = operand
+  while (true) {
+    const child = getSpineChild(spineNode)
+    if (child is None) {
+      break
+    }
+    // The comments inside a bracket stay there.
+    let limit = 2147483647
+    if (spineNode is Expr.CallExpr(_, bracketPos, _, _, _)) {
+      limit = getOffset(printer.source, bracketPos)
+    } else if (spineNode is Expr.IndexExpr(_, bracketPos, _, _)) {
+      limit = getOffset(printer.source, bracketPos)
+    }
+    spineNode = child.value
+    const key = getIdKey(getExprId(spineNode))
+    if (hasTrailingLineCommentBefore(active, key, limit)) {
+      const hoisted = hoistTrailingCommentsBefore(active, key, limit)
+      active = hoisted.printer
+      Arrays.push(mutable inlines, hoisted.inline)
+      Arrays.push(mutable suffixes, hoisted.suffix)
+      count += hoisted.count
+      if (hoisted.start < start) {
+        start = hoisted.start
+      }
+    }
+  }
+  // The walk goes from the last part to the first, the comments are in the opposite order.
+  let inlineParts: Array<Document> = []
+  let suffixParts: Array<Document> = []
+  let index = Arrays.length(inlines)
+  while (index > 0) {
+    index--
+    Arrays.push(mutable inlineParts, inlines[index])
+    Arrays.push(mutable suffixParts, suffixes[index])
+  }
+  return SpineHoist {
+    printer: active,
+    inline: createConcat(inlineParts),
+    suffix: createConcat(suffixParts),
+    count,
+    start,
+  }
+}
+
+function moveSpineCommentsInside(
+  printer: Printer,
+  operand: Expr,
+  targetKey: string,
+  placement: Placement,
+): Printer from printer uses alloc {
+  let active = copy(printer)
+  let spineNode = operand
+  while (true) {
+    const child = getSpineChild(spineNode)
+    if (child is None) {
+      break
+    }
+    let limit = 2147483647
+    if (spineNode is Expr.CallExpr(_, bracketPos, _, _, _)) {
+      limit = getOffset(printer.source, bracketPos)
+    } else if (spineNode is Expr.IndexExpr(_, bracketPos, _, _)) {
+      limit = getOffset(printer.source, bracketPos)
+    }
+    spineNode = child.value
+    const key = getIdKey(getExprId(spineNode))
+    const start = getTrailingLineStart(active, key, limit)
+    if (start >= 0) {
+      active = adoptTrailingComments(active, key, targetKey, start, placement)
+    }
+  }
+  return active
+}
+
+function hasSpineLineComment(printer: Printer, operand: Expr): bool uses alloc {
+  if (Arrays.length(printer.commentStarts) == 0) {
+    return false
+  }
+  let spineNode = operand
+  while (true) {
+    const child = getSpineChild(spineNode)
+    if (child is None) {
+      return false
+    }
+    let limit = 2147483647
+    if (spineNode is Expr.CallExpr(_, bracketPos, _, _, _)) {
+      limit = getOffset(printer.source, bracketPos)
+    } else if (spineNode is Expr.IndexExpr(_, bracketPos, _, _)) {
+      limit = getOffset(printer.source, bracketPos)
+    }
+    spineNode = child.value
+    if (hasTrailingLineCommentBefore(printer, getIdKey(getExprId(spineNode)), limit)) {
+      return true
+    }
+  }
+}
+
+function countCommentsBetween(printer: Printer, startOffset: int, endOffset: int): int {
   let count = 0
   for (const commentStart of Arrays.values(printer.commentStarts)) {
     if (commentStart >= startOffset && commentStart < endOffset) {
@@ -1003,12 +1161,19 @@ function printIfValue(printer: Printer, block: Block): Document from printer use
     if (
       current.statements[0] is Stmt.IfStmt(_, condition, thenBlock, Some(Stmt.BlockStmt(elseBlock)))
     ) {
+      // A comment before the block after `else` is written before `else`, where it is when the
+      // output is read again.
+      const comments = moveLeadingToTrailing(
+        printer,
+        getPosKey("b", elseBlock.pos),
+        getPosKey("b", thenBlock.pos),
+      )
       Arrays.push(mutable parts, createText("if "))
-      Arrays.push(mutable parts, printBracketed("(", printExpression(printer, condition), ")"))
+      Arrays.push(mutable parts, printBracketed("(", printExpression(comments, condition), ")"))
       Arrays.push(mutable parts, createText(" "))
-      Arrays.push(mutable parts, printBranch(printer, getReturnedValue(thenBlock)))
+      Arrays.push(mutable parts, printBranch(comments, getReturnedValue(thenBlock)))
       // A line comment after the block ends its line: `else` starts the next one.
-      if (hasTrailingLineCommentBefore(printer, getPosKey("b", thenBlock.pos), 2147483647)) {
+      if (hasTrailingLineCommentBefore(comments, getPosKey("b", thenBlock.pos), 2147483647)) {
         Arrays.push(mutable parts, Document.HardLine)
         Arrays.push(mutable parts, createText("else "))
       } else {
@@ -1024,7 +1189,7 @@ function printIfValue(printer: Printer, block: Block): Document from printer use
         }
       }
       if (!continues) {
-        Arrays.push(mutable parts, printBranch(printer, elseValue))
+        Arrays.push(mutable parts, printBranch(comments, elseValue))
       }
     }
   }
@@ -1448,26 +1613,48 @@ function printAlternativeList(
   printer: Printer,
   alternatives: Array<Pattern>,
 ): Document from printer uses alloc {
+  // What follows a line comment behind an alternative is on a line of its own, so it leads the
+  // next alternative, as it does when the output is read again.
+  let moved = copy(printer)
+  for (const alternative of Arrays.values(alternatives)) {
+    const key = getIdKey(getPatternId(alternative))
+    if (isLeafPattern(alternative) && hasDangling(moved, key)) {
+      moved = moveDanglingToEdges(moved, key)
+    }
+  }
+  for (const index of Ranges.between(1, Arrays.length(alternatives))) {
+    const previousKey = getIdKey(getPatternId(alternatives[index - 1]))
+    const lineEnd = getTrailingLineEnd(moved, previousKey)
+    if (lineEnd >= 0) {
+      moved = adoptTrailingComments(
+        moved,
+        previousKey,
+        getIdKey(getPatternId(alternatives[index])),
+        lineEnd,
+        Placement.Leading,
+      )
+    }
+  }
   let rest: Array<Document> = []
   for (const index of Ranges.between(1, Arrays.length(alternatives))) {
     // A comment before an alternative stays before its bar.
     const key = getIdKey(getPatternId(alternatives[index]))
-    const leading = getLeadingBefore(printer, key, 2147483647)
+    const leading = getLeadingBefore(moved, key, 2147483647)
     Arrays.push(mutable rest, Document.Line)
     if (Arrays.length(leading) > 0) {
-      Arrays.push(mutable rest, printLeadingComments(printer, key))
+      Arrays.push(mutable rest, printLeadingComments(moved, key))
       Arrays.push(mutable rest, createText("| "))
       Arrays.push(
         mutable rest,
-        printPattern(removeComments(printer, key, leading), alternatives[index]),
+        printPattern(removeComments(moved, key, leading), alternatives[index]),
       )
       continue
     }
     Arrays.push(mutable rest, createText("| "))
-    Arrays.push(mutable rest, printPattern(printer, alternatives[index]))
+    Arrays.push(mutable rest, printPattern(moved, alternatives[index]))
   }
   return createGroup(
-    createConcat([printPattern(printer, alternatives[0]), createIndent(createConcat(rest))]),
+    createConcat([printPattern(moved, alternatives[0]), createIndent(createConcat(rest))]),
   )
 }
 

@@ -283,6 +283,40 @@ export function hasCommentInParens(printer: Printer, expression: Expr): bool use
   return false
 }
 
+export function hasLeadingLineComment(printer: Printer, expression: Expr): bool uses alloc {
+  if (Arrays.length(printer.commentStarts) == 0) {
+    return false
+  }
+  // The leftmost leaf is where the printed value starts.
+  let leaf = expression
+  while (true) {
+    const next = getLeftChild(leaf)
+    if (next is Some(child)) {
+      leaf = child
+    } else {
+      break
+    }
+  }
+  let index = getPrinterOffset(printer, getExpressionPosition(leaf))
+  // Walk back over spaces, opening parentheses and comments.
+  while (index > 0) {
+    const commentStart = getCommentStartBefore(printer, index)
+    if (commentStart >= 0) {
+      if (Str.byteAt(printer.source, commentStart + 1) == 47) {
+        return true
+      }
+      index = commentStart
+      continue
+    }
+    const byte = Str.byteAt(printer.source, index - 1)
+    if (byte != 32 && byte != 9 && byte != 10 && byte != 13 && byte != 40) {
+      break
+    }
+    index--
+  }
+  return false
+}
+
 // ---- Comments
 
 function getAttached(printer: Printer, anchor: string): Array<Attached> from printer {
@@ -745,6 +779,7 @@ export struct Hoisted {
   inline: Doc // block comments, to print where the comment would end the line
   suffix: Doc // line comments, which wait for the end of the line
   count: int // comments taken
+  start: int // offset of the first comment taken, -1 for none
   hasLine: bool
 }
 
@@ -799,6 +834,7 @@ export function hoistTrailingCommentsBefore(
       inline: Docs.concat([]),
       suffix: Docs.concat([]),
       count: 0,
+      start: -1,
       hasLine: false,
     }
   }
@@ -807,8 +843,38 @@ export function hoistTrailingCommentsBefore(
     inline: Docs.concat(inlines),
     suffix: Docs.concat(suffixes),
     count: Arrays.length(taken),
+    start: getOffset(printer.source, printer.trivia.comments[taken[0]].pos),
     hasLine,
   }
+}
+
+export function getTrailingLineStart(printer: Printer, anchor: string, limit: int): int uses alloc {
+  // The offset where the first trailing line comment that starts before the limit starts, or -1.
+  for (const attached of Arrays.values(getAttached(printer, anchor))) {
+    if (!(attached.placement is Placement.Trailing)) {
+      continue
+    }
+    const comment = printer.trivia.comments[attached.comment]
+    const start = getOffset(printer.source, comment.pos)
+    if (!(comment.kind is CommentKind.Block) && start < limit) {
+      return start
+    }
+  }
+  return -1
+}
+
+export function getTrailingLineEnd(printer: Printer, anchor: string): int uses alloc {
+  // The offset where the first trailing line comment of a node ends, or -1.
+  for (const attached of Arrays.values(getAttached(printer, anchor))) {
+    if (!(attached.placement is Placement.Trailing)) {
+      continue
+    }
+    const comment = printer.trivia.comments[attached.comment]
+    if (!(comment.kind is CommentKind.Block)) {
+      return getOffset(printer.source, comment.end)
+    }
+  }
+  return -1
 }
 
 export function adoptTrailingComments(
@@ -913,6 +979,42 @@ export function moveDanglingToEdges(
     }
     attached[key] = moved
   }
+  return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
+}
+
+export function moveLeadingToTrailing(
+  printer: Printer,
+  fromAnchor: string,
+  toAnchor: string,
+): Printer from printer uses alloc {
+  // The leading comments of one node trail another, in source order.
+  let attached: Map<string, Array<Attached>> = Map {}
+  for (const key of Arrays.values(Maps.keys(printer.trivia.attached))) {
+    attached[key] = getAttached(printer, key)
+  }
+  let kept: Array<Attached> = []
+  let combined = copy(getAttached(printer, toAnchor))
+  for (const item of Arrays.values(getAttached(printer, fromAnchor))) {
+    if (item.placement is Placement.Leading) {
+      Arrays.push(mutable combined, Attached {
+        comment: item.comment,
+        placement: Placement.Trailing,
+      })
+    } else {
+      Arrays.push(mutable kept, item)
+    }
+  }
+  for (let index = 1; index < Arrays.length(combined); index++) {
+    let position = index
+    while (position > 0 && combined[position - 1].comment > combined[position].comment) {
+      const earlier = copy(combined[position - 1])
+      combined[position - 1] = copy(combined[position])
+      combined[position] = earlier
+      position--
+    }
+  }
+  attached[fromAnchor] = kept
+  attached[toAnchor] = combined
   return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
 }
 

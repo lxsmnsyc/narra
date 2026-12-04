@@ -412,7 +412,12 @@ function isBlank(byte: int): bool {
   return byte == 32 || byte == 9
 }
 
-function writeText(mutable writer: Writer, value: string, options: Options) uses alloc {
+function writeText(
+  mutable writer: Writer,
+  value: string,
+  options: Options,
+  indent: int,
+) uses alloc {
   const length = Str.length(value)
   let end = length
   while (end > 0 && isBlank(Str.byteAt(value, end - 1))) {
@@ -429,8 +434,12 @@ function writeText(mutable writer: Writer, value: string, options: Options) uses
   // Nothing can follow a line comment on its line: two comments that wait for the end of one line
   // would merge into one.
   if (writer.hasLineComment) {
-    const indent = writer.lineIndent
-    writeNewline(mutable writer, indent, options)
+    // A comment goes back to the indent it was written for.
+    let breakIndent = writer.lineIndent
+    if (Str.startsWith(value, "/*") || Str.startsWith(value, "//")) {
+      breakIndent = indent
+    }
+    writeNewline(mutable writer, breakIndent, options)
   }
   writer.justOpened = false
   writer.column += Str.charCount(value)
@@ -516,8 +525,11 @@ function printDocument(document: Doc, options: Options): string uses alloc {
         // A comment that comes after one waiting for the end of the line waits behind it, on a
         // line of its own, to keep the order.
         addSuffix(mutable printer, indent, mode, node, true)
+        // The space that came before the comment goes with it.
+        writer.column -= Str.charCount(writer.pending)
+        writer.pending = ""
       } else {
-        writeText(mutable writer, arena.texts[node], options)
+        writeText(mutable writer, arena.texts[node], options, indent)
       }
     } else if (kind == KIND_CONCAT) {
       const parts = arena.children[node]
@@ -579,7 +591,7 @@ function printDocument(document: Doc, options: Options): string uses alloc {
     } else if (kind == KIND_LINE || kind == KIND_SOFT_LINE || kind == KIND_HARD_LINE) {
       if (mode == FLAT && kind != KIND_HARD_LINE) {
         if (kind == KIND_LINE) {
-          writeText(mutable writer, " ", options)
+          writeText(mutable writer, " ", options, indent)
         }
       } else {
         if (mode == FLAT) {

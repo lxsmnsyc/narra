@@ -7,7 +7,7 @@ approved:
 defined_by: std-property
 ---
 
-# Contract: std/property
+# Contract: std/test/property
 
 ## Purpose
 
@@ -19,7 +19,7 @@ A std module for property-based tests: generate many random inputs, check a prop
 
   ```narra
   import * as Arrays from "std/array"
-  import * as Property from "std/property"
+  import * as Property from "std/test/property"
 
   test "reverse twice gives the list back" {
     Property.check(
@@ -59,6 +59,8 @@ A std module for property-based tests: generate many random inputs, check a prop
 
 - **Follows**: Hypothesis (Python) and minithesis. Every random choice a generator makes is recorded on a tape. Shrinking edits the tape (drops spans, moves choices toward their low end) and runs the generator again, so every generator shrinks with no shrinker written for it. Differs from fast-check, proptest and QuickCheck: there is no `Arbitrary` trait and no generator objects with `map` or `filter`. A generator is a function and composes with code.
 
+- **Name**: `std/test/property`, next to `std/test`, so a reader finds it with the other testing tools and the import says what it is for. It is a separate module because `std/test` can be called only inside `test` blocks, and `search` must also work in test runners and scripts. Every planned use is testing: unit tests, the compiler's generated-input suites, model tests of std collections and the differential runner.
+
 - **Why each part**:
   - `Draw`: the handle a generator reads choices from. It records and replays them. It is opaque.
   - `int`, `bool`, `float`, `pick`: the choices every generator is built from. Each shrinks toward its low end: `low`, `false`, `low`, the first item.
@@ -79,7 +81,7 @@ A std module for property-based tests: generate many random inputs, check a prop
 ## Interface
 
 ```narra
-// std/property
+// std/test/property
 
 export opaque struct Draw
 

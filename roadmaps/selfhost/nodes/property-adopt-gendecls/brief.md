@@ -1,6 +1,6 @@
 ---
 id: property-adopt-gendecls
-title: "nopanic and the differential runner on std/property"
+title: "nopanic and the differential runner on std/test/property"
 status: todo
 priority: should
 type: refactor
@@ -37,7 +37,7 @@ depends_on:
     via: std-property
 ---
 
-# nopanic and the differential runner on std/property
+# nopanic and the differential runner on std/test/property
 
 ## Goal
 
@@ -47,7 +47,7 @@ depends_on:
 
 - Read the outcomes of `test-check-no-panic` and `test-differential` and `contracts/std-property.md`.
 - nopanic's shrink keeps the crash signature (exit code, and the raising place for a panic) so a shrink does not slide to another crash. Keep that: the property is "not this crash signature" for the signature of the first failure, through a `search` on the failing seed, or a second search with that predicate.
-- `scripts/differential.sh` copies `gendecls.nra` into a scratch package; it now needs `std/property` only, which every package has.
+- `scripts/differential.sh` copies `gendecls.nra` into a scratch package; it now needs `std/test/property` only, which every package has.
 - Proof: `nopanic` must still fail on f5f7fda1 (before #165) and print a shrunk program no larger than today's. Build the base as the earlier outcomes describe.
 
 ## Acceptance

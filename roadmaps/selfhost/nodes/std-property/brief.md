@@ -1,6 +1,6 @@
 ---
 id: std-property
-title: "std/property: generators with recorded choices, search, check and shrinking"
+title: "std/test/property: generators with recorded choices, search, check and shrinking"
 status: todo
 priority: should
 type: feature
@@ -24,7 +24,7 @@ added: 2026-12-04
 spent:
 owns:
   - roadmaps/selfhost/nodes/std-property/**
-  - std/src/property.nra
+  - std/src/test__property.nra
   - std/tests/property*.nra
   - docs/guide/10-effects-and-testing.md
 shared: [selfhost/src/std/stdlib.nra, scripts/std/generate.nra, docs/reference/std/README.md]
@@ -33,15 +33,15 @@ provides: [std-property]
 depends_on: []
 ---
 
-# std/property: generators with recorded choices, search, check and shrinking
+# std/test/property: generators with recorded choices, search, check and shrinking
 
 ## Goal
 
-Build `std/property` exactly as `contracts/std-property.md` describes (Design, Interface, Behavior), and freeze the contract.
+Build `std/test/property` exactly as `contracts/std-property.md` describes (Design, Interface, Behavior), and freeze the contract.
 
 ## Context
 
-- Written in Narra in `std/src/property.nra`. Register it as a std module the way other Narra-written modules are (`std/semver`, `std/log`); the generated files (`selfhost/src/std/stdtext.nra`, `docs/reference/std/property.md`) come from `--suite generated --update`.
+- Written in Narra in `std/src/test__property.nra`. Register it as a std module the way other Narra-written modules are (`std/semver`, `std/log`); the generated files (`selfhost/src/std/stdtext.nra`, `docs/reference/std/test-property.md`) come from `--suite generated --update`.
 - Closures cannot take `mutable` parameters, so `Draw` is a handle whose copies share one tape (as `std/cell` does). A spike on 2026-12-04 showed a `Cell<Tape>` handle with replay works; copying the whole tape on every draw is O(n) per choice, so keep the tape's parts in a form that does not copy on each choice.
 - Shrinking on the tape follows minithesis: try deleting spans (largest first), then setting each choice to 0 (its low end), then halving it, keeping any edit that still fails, until nothing is kept or `maxShrinks` calls are used. A choice is stored as its offset from `low`, so a replayed choice outside its range is clamped.
 - `list` draws one "continue?" choice per item, so deleting a span of choices removes whole items.
@@ -50,7 +50,7 @@ Build `std/property` exactly as `contracts/std-property.md` describes (Design, I
 
 ## Acceptance
 
-- [ ] `std/property` matches the contract's Interface. Every sample in the contract's Design compiles and does what it says.
+- [ ] `std/test/property` matches the contract's Interface. Every sample in the contract's Design compiles and does what it says.
 - [ ] The contract tests pass under the sanitizers.
 - [ ] A shrunk counterexample for "no element above 10" is `[11]`, and its replay line reproduces it.
 - [ ] Generated files and the reference page are updated; `sh scripts/test.sh` passes.

@@ -1,6 +1,6 @@
 ---
 id: property-adopt-models
-title: "std model tests on std/property"
+title: "std model tests on std/test/property"
 status: todo
 priority: should
 type: refactor
@@ -34,11 +34,11 @@ depends_on:
     via: std-property
 ---
 
-# std model tests on std/property
+# std model tests on std/test/property
 
 ## Goal
 
-The four programs in `std/tests/models` (array, map, set, string) each carry a copy of the same harness: seed and rounds from env vars, a shrinker that drops operations, a replay line. Move them onto `std/property`: an operation list is a `Property.list` of drawn operations, and `Property.search` finds and shrinks a failure. Delete the copied harness.
+The four programs in `std/tests/models` (array, map, set, string) each carry a copy of the same harness: seed and rounds from env vars, a shrinker that drops operations, a replay line. Move them onto `std/test/property`: an operation list is a `Property.list` of drawn operations, and `Property.search` finds and shrinks a failure. Delete the copied harness.
 
 ## Context
 

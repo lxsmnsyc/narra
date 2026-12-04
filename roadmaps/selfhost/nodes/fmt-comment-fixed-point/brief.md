@@ -1,7 +1,7 @@
 ---
 id: fmt-comment-fixed-point
 title: "fmt places moved comments so a second run keeps them"
-status: todo
+status: done
 priority: should
 type: fix
 story: 

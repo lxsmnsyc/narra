@@ -1,18 +1,22 @@
-// A seeded generator of small programs made of struct and enum declarations
-// and uses of what they derive, and a shrinker for a program that makes a
-// check fail. A program is a list of declarations (GenProgram); renderProgram
-// writes it as Narra text. Types are valid and invalid on purpose: sized
-// integers, floats, fixed arrays and unknown names do not implement Shape, a
-// type may name itself or a later declaration, and names use either case.
+// A generator of small programs made of struct and enum declarations and uses
+// of what they derive. A program is a list of declarations (GenProgram);
+// renderProgram writes it as Narra text. Types are valid and invalid on
+// purpose: sized integers, floats, fixed arrays and unknown names do not
+// implement Shape, a type may name itself or a later declaration, and names use
+// either case.
 //
-//   generateProgram(mutable random, maxDeclarations)  a program from a generator
-//   renderProgram(program)                            the program as source text
-//   shrinkProgram(program, stillFails, maxChecks)     a smaller program that still fails
+//   drawProgram(draw, maxDeclarations)  a program from a std/test/property draw
+//   renderProgram(program)              the program as source text
 //
-// The suites that use it: nopanic.nra (no panic in narrac check).
+// The generator reads every choice from the draw, so std/test/property shrinks
+// a program by editing the recorded choices. The low end of each choice is the
+// simplest form: no derive, a struct, a leaf type, a capitalized name.
+//
+// The suites that use it: nopanic.nra (no panic in narrac check) and
+// scripts/differential.sh (two compilers agree).
 import * as Arrays from "std/array"
 import * as Int from "std/int"
-import * as Random from "std/random"
+import * as Property from "std/test/property"
 import * as Ranges from "std/range"
 import * as Str from "std/string"
 
@@ -44,6 +48,8 @@ export struct GenProgram {
   declarations: Array<GenDecl>
 }
 
+const NAME_BASE_COUNT = 4
+const PRESENT_PERCENT = 65
 const UPPER_NAME_BASES = ["Node", "Item", "Expr", "Tree"]
 const LOWER_NAME_BASES = ["node", "item", "expr", "tree"]
 const DERIVE_NAMES = ["Show", "Ordered", "Shape", "Equatable", "Hashable"]
@@ -51,16 +57,18 @@ const VALID_LEAVES = ["bool", "int", "f64", "string", "char"]
 const INVALID_LEAVES = ["u8", "u32", "i64", "f32", "Missing", "Value"]
 const WRAPPERS = ["Option", "Array", "Box", "Map", "Tuple", "Result"]
 
-function pick(mutable random: Random.Random, count: int): int {
-  const chosen = Random.nextInt(mutable random, 0, count)
-  if (chosen is Some(value)) {
-    return value
-  }
-  return 0
+function drawIndex(draw: Property.Draw, count: int): int uses alloc {
+  return Property.int(draw, 0, count)
 }
 
-function rollChance(mutable random: Random.Random, percent: int): bool {
-  return pick(mutable random, 100) < percent
+// True for the low end of the choice, so a shrink moves toward the likely case
+function drawChance(draw: Property.Draw, percent: int): bool uses alloc {
+  return drawIndex(draw, 100) < percent
+}
+
+// True for the high end of the choice, so a shrink moves toward the plain case
+function drawRareChance(draw: Property.Draw, percent: int): bool uses alloc {
+  return drawIndex(draw, 100) >= 100 - percent
 }
 
 function makeLeaf(name: string): GenType uses alloc {
@@ -72,38 +80,34 @@ function makeNamed(name: string, arguments: Array<GenType>): GenType from argume
   return GenType { name: name, arguments: arguments, isTuple: false }
 }
 
-function makeType(
-  mutable random: Random.Random,
-  names: Array<string>,
-  depth: int,
-): GenType uses alloc {
-  if (depth >= 3 || rollChance(mutable random, 35)) {
+function drawType(draw: Property.Draw, names: Array<string>, depth: int): GenType uses alloc {
+  if (depth >= 3 || drawChance(draw, 35)) {
     // A leaf: a declared name, a type without Shape, or a plain one.
-    if (Arrays.length(names) > 0 && rollChance(mutable random, 25)) {
-      return makeLeaf(names[pick(mutable random, Arrays.length(names))])
+    if (Arrays.length(names) > 0 && drawRareChance(draw, 25)) {
+      return makeLeaf(names[drawIndex(draw, Arrays.length(names))])
     }
-    if (rollChance(mutable random, 15)) {
-      return makeLeaf(INVALID_LEAVES[pick(mutable random, Arrays.length(INVALID_LEAVES))])
+    if (drawRareChance(draw, 15)) {
+      return makeLeaf(INVALID_LEAVES[drawIndex(draw, Arrays.length(INVALID_LEAVES))])
     }
-    if (rollChance(mutable random, 4)) {
+    if (drawRareChance(draw, 4)) {
       return makeNamed("FixedArray", [makeLeaf("int"), makeLeaf("4")])
     }
-    if (rollChance(mutable random, 4)) {
+    if (drawRareChance(draw, 4)) {
       return makeLeaf("(int) => int")
     }
-    return makeLeaf(VALID_LEAVES[pick(mutable random, Arrays.length(VALID_LEAVES))])
+    return makeLeaf(VALID_LEAVES[drawIndex(draw, Arrays.length(VALID_LEAVES))])
   }
-  const wrapper = WRAPPERS[pick(mutable random, Arrays.length(WRAPPERS))]
-  const inner = makeType(mutable random, names, depth + 1)
+  const wrapper = WRAPPERS[drawIndex(draw, Arrays.length(WRAPPERS))]
+  const inner = drawType(draw, names, depth + 1)
   if (wrapper == "Map") {
     let key = makeLeaf("string")
-    if (rollChance(mutable random, 20)) {
+    if (drawRareChance(draw, 20)) {
       key = makeLeaf("int")
     }
     return makeNamed("Map", [key, inner])
   }
   if (wrapper == "Tuple") {
-    const second = makeType(mutable random, names, depth + 1)
+    const second = drawType(draw, names, depth + 1)
     return GenType { name: "", arguments: [inner, second], isTuple: true }
   }
   if (wrapper == "Result") {
@@ -112,8 +116,8 @@ function makeType(
   return makeNamed(wrapper, [inner])
 }
 
-function makeFields(
-  mutable random: Random.Random,
+function drawFields(
+  draw: Property.Draw,
   names: Array<string>,
   count: int,
 ): Array<GenField> uses alloc {
@@ -121,13 +125,13 @@ function makeFields(
   for (const index of Ranges.between(0, count)) {
     Arrays.push(mutable fields, GenField {
       name: `f${Int.toString(index)}`,
-      type: makeType(mutable random, names, 0),
+      type: drawType(draw, names, 0),
     })
   }
   return fields
 }
 
-function makeDerives(mutable random: Random.Random): Array<string> uses alloc {
+function drawDerives(draw: Property.Draw): Array<string> uses alloc {
   let traits: Array<string> = []
   for (const name of Arrays.values(DERIVE_NAMES)) {
     // Shape is the derive that writes code, so it is on most of the time.
@@ -135,29 +139,29 @@ function makeDerives(mutable random: Random.Random): Array<string> uses alloc {
     if (name == "Shape") {
       percent = 70
     }
-    if (rollChance(mutable random, percent)) {
+    if (drawRareChance(draw, percent)) {
       Arrays.push(mutable traits, name)
     }
   }
   return traits
 }
 
-function makeDeclaration(
-  mutable random: Random.Random,
+function drawDeclaration(
+  draw: Property.Draw,
   names: Array<string>,
   name: string,
 ): GenDecl uses alloc {
-  const traits = makeDerives(mutable random)
+  const traits = drawDerives(draw)
   const noFields: Array<GenField> = []
   const noVariants: Array<GenVariant> = []
-  if (rollChance(mutable random, 40)) {
+  if (drawRareChance(draw, 40)) {
     let variants: Array<GenVariant> = []
-    const variantCount = 1 + pick(mutable random, 3)
+    const variantCount = 1 + drawIndex(draw, 3)
     for (const index of Ranges.between(0, variantCount)) {
-      const fieldCount = pick(mutable random, 3)
+      const fieldCount = drawIndex(draw, 3)
       Arrays.push(mutable variants, GenVariant {
         name: `V${Int.toString(index)}`,
-        fields: makeFields(mutable random, names, fieldCount),
+        fields: drawFields(draw, names, fieldCount),
       })
     }
     return GenDecl {
@@ -168,35 +172,57 @@ function makeDeclaration(
       variants: variants,
     }
   }
-  const fieldCount = pick(mutable random, 5)
+  const fieldCount = drawIndex(draw, 5)
   return GenDecl {
     isEnum: false,
     name: name,
     traits: traits,
-    fields: makeFields(mutable random, names, fieldCount),
+    fields: drawFields(draw, names, fieldCount),
     variants: noVariants,
   }
 }
 
-export function generateProgram(
-  mutable random: Random.Random,
-  maxDeclarations: int,
-): GenProgram uses alloc {
-  const count = 1 + pick(mutable random, maxDeclarations)
-  let names: Array<string> = []
+function makeSlotName(slot: int, baseIndex: int, isLowercase: bool): string uses alloc {
+  let base = UPPER_NAME_BASES[baseIndex]
+  if (isLowercase) {
+    base = LOWER_NAME_BASES[baseIndex]
+  }
+  return `${base}${Int.toString(slot)}`
+}
+
+export function drawProgram(draw: Property.Draw, maxDeclarations: int): GenProgram uses alloc {
   // One program in four may use lowercase type names; the others keep them
   // capitalized, so one crash on a lowercase name does not hide the rest.
-  const mixedCase = rollChance(mutable random, 25)
-  for (const index of Ranges.between(0, count)) {
-    let base = UPPER_NAME_BASES[pick(mutable random, Arrays.length(UPPER_NAME_BASES))]
-    if (mixedCase && rollChance(mutable random, 50)) {
-      base = LOWER_NAME_BASES[pick(mutable random, Arrays.length(LOWER_NAME_BASES))]
-    }
-    Arrays.push(mutable names, `${base}${Int.toString(index)}`)
+  const mixedCase = drawRareChance(draw, 25)
+  // Every slot has a flag for being in the program, so a shrink drops a
+  // declaration by clearing one choice; a program with no slot in it keeps the first
+  let slotNames: Array<string> = []
+  let isPresent: Array<bool> = []
+  let anyPresent = false
+  for (const slot of Ranges.between(0, maxDeclarations)) {
+    const present = drawRareChance(draw, PRESENT_PERCENT)
+    const isLowercase = mixedCase && drawRareChance(draw, 50)
+    const baseIndex = drawIndex(draw, NAME_BASE_COUNT)
+    Arrays.push(mutable slotNames, makeSlotName(slot, baseIndex, isLowercase))
+    Arrays.push(mutable isPresent, present)
+    anyPresent = anyPresent || present
   }
+  if (!anyPresent) {
+    isPresent[0] = true
+  }
+  let names: Array<string> = []
+  for (const #[slot, name] of Arrays.entries(slotNames)) {
+    if (isPresent[slot]) {
+      Arrays.push(mutable names, name)
+    }
+  }
+  // A slot out of the program still draws its choices, so the others keep their places on the tape
   let declarations: Array<GenDecl> = []
-  for (const name of Arrays.values(names)) {
-    Arrays.push(mutable declarations, makeDeclaration(mutable random, names, name))
+  for (const slot of Ranges.between(0, maxDeclarations)) {
+    const declaration = drawDeclaration(draw, names, slotNames[slot])
+    if (isPresent[slot]) {
+      Arrays.push(mutable declarations, declaration)
+    }
   }
   return GenProgram { declarations: declarations }
 }
@@ -338,165 +364,4 @@ export function renderProgram(program: GenProgram): string uses alloc {
   }
   Arrays.push(mutable blocks, "export function run(args: Array<string>): int {\n  return 0\n}")
   return `${Str.join(blocks, "\n\n")}\n`
-}
-
-// --- shrinking --------------------------------------------------------------
-
-function listSimplerTypes(type: GenType): Array<GenType> uses alloc {
-  let simpler: Array<GenType> = []
-  if (type.name != "int" || Arrays.length(type.arguments) > 0 || type.isTuple) {
-    Arrays.push(mutable simpler, makeLeaf("int"))
-  }
-  for (const argument of Arrays.values(type.arguments)) {
-    if (argument.name != "4") {
-      Arrays.push(mutable simpler, copy(argument))
-    }
-  }
-  return simpler
-}
-
-function dropAt<T>(items: Array<T>, position: int): Array<T> uses alloc {
-  let kept: Array<T> = []
-  for (const #[index, item] of Arrays.entries(items)) {
-    if (index != position) {
-      Arrays.push(mutable kept, copy(item))
-    }
-  }
-  return kept
-}
-
-function replaceDeclaration(
-  program: GenProgram,
-  position: int,
-  declaration: GenDecl,
-): GenProgram uses alloc {
-  let declarations: Array<GenDecl> = []
-  for (const #[index, existing] of Arrays.entries(program.declarations)) {
-    if (index == position) {
-      Arrays.push(mutable declarations, copy(declaration))
-    } else {
-      Arrays.push(mutable declarations, copy(existing))
-    }
-  }
-  return GenProgram { declarations: declarations }
-}
-
-function replaceField(
-  fields: Array<GenField>,
-  position: int,
-  type: GenType,
-): Array<GenField> uses alloc {
-  let replaced: Array<GenField> = []
-  for (const #[index, field] of Arrays.entries(fields)) {
-    if (index == position) {
-      Arrays.push(mutable replaced, GenField { name: field.name, type: copy(type) })
-    } else {
-      Arrays.push(mutable replaced, copy(field))
-    }
-  }
-  return replaced
-}
-
-function replaceVariant(
-  variants: Array<GenVariant>,
-  position: int,
-  variant: GenVariant,
-): Array<GenVariant> uses alloc {
-  let replaced: Array<GenVariant> = []
-  for (const #[index, existing] of Arrays.entries(variants)) {
-    if (index == position) {
-      Arrays.push(mutable replaced, copy(variant))
-    } else {
-      Arrays.push(mutable replaced, copy(existing))
-    }
-  }
-  return replaced
-}
-
-function listSimplifications(program: GenProgram): Array<GenProgram> uses alloc {
-  let candidates: Array<GenProgram> = []
-  const count = Arrays.length(program.declarations)
-  if (count > 1) {
-    for (const index of Ranges.between(0, count)) {
-      Arrays.push(mutable candidates, GenProgram {
-        declarations: dropAt(program.declarations, index),
-      })
-    }
-  }
-  for (const #[index, declaration] of Arrays.entries(program.declarations)) {
-    for (const position of Ranges.between(0, Arrays.length(declaration.traits))) {
-      const changed = GenDecl { ...declaration, traits: dropAt(declaration.traits, position) }
-      Arrays.push(mutable candidates, replaceDeclaration(program, index, changed))
-    }
-    for (const position of Ranges.between(0, Arrays.length(declaration.fields))) {
-      const changed = GenDecl { ...declaration, fields: dropAt(declaration.fields, position) }
-      Arrays.push(mutable candidates, replaceDeclaration(program, index, changed))
-    }
-    if (Arrays.length(declaration.variants) > 1) {
-      for (const position of Ranges.between(0, Arrays.length(declaration.variants))) {
-        const changed = GenDecl { ...declaration, variants: dropAt(declaration.variants, position) }
-        Arrays.push(mutable candidates, replaceDeclaration(program, index, changed))
-      }
-    }
-    for (const #[variantIndex, variant] of Arrays.entries(declaration.variants)) {
-      for (const position of Ranges.between(0, Arrays.length(variant.fields))) {
-        const shorter = GenVariant { name: variant.name, fields: dropAt(variant.fields, position) }
-        const changed = GenDecl {
-          ...declaration,
-          variants: replaceVariant(declaration.variants, variantIndex, shorter),
-        }
-        Arrays.push(mutable candidates, replaceDeclaration(program, index, changed))
-      }
-    }
-    for (const #[position, field] of Arrays.entries(declaration.fields)) {
-      for (const type of Arrays.values(listSimplerTypes(field.type))) {
-        const changed = GenDecl {
-          ...declaration,
-          fields: replaceField(declaration.fields, position, type),
-        }
-        Arrays.push(mutable candidates, replaceDeclaration(program, index, changed))
-      }
-    }
-    for (const #[variantIndex, variant] of Arrays.entries(declaration.variants)) {
-      for (const #[position, field] of Arrays.entries(variant.fields)) {
-        for (const type of Arrays.values(listSimplerTypes(field.type))) {
-          const changedVariant = GenVariant {
-            name: variant.name,
-            fields: replaceField(variant.fields, position, type),
-          }
-          const changed = GenDecl {
-            ...declaration,
-            variants: replaceVariant(declaration.variants, variantIndex, changedVariant),
-          }
-          Arrays.push(mutable candidates, replaceDeclaration(program, index, changed))
-        }
-      }
-    }
-  }
-  return candidates
-}
-
-export function shrinkProgram(
-  program: GenProgram,
-  stillFails: (GenProgram) => bool uses (io, alloc),
-  maxChecks: int,
-): GenProgram uses io, alloc {
-  let current = copy(program)
-  let checks = 0
-  let progress = true
-  while (progress && checks < maxChecks) {
-    progress = false
-    for (const candidate of Arrays.values(listSimplifications(current))) {
-      if (checks >= maxChecks) {
-        break
-      }
-      checks++
-      if (stillFails(candidate)) {
-        current = copy(candidate)
-        progress = true
-        break
-      }
-    }
-  }
-  return current
 }

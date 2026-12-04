@@ -387,4 +387,56 @@ export function run(args: Array<string>): int {
 
 A test block may print or do any other effect without a `uses` list.
 
+## Testing with generated inputs
+
+A test with a fixed input checks the cases you thought of. A property test checks a rule that must hold for every input, and tries many inputs that the computer makes up. The module `std/test/property` runs the rule on 100 random inputs. When one fails, it searches for a smaller input that still fails and reports that one, because a short failing input is easier to read than a long one.
+
+Two functions describe a test. A generator takes a `Draw` and makes one input. A property takes that input and returns `true` when the rule holds. This test says that reversing a list twice gives the list back:
+
+```narra fragment
+import * as Arrays from "std/array"
+import * as Property from "std/test/property"
+
+test "reverse twice gives the list back" {
+  Property.check(
+    (draw) => Property.list(draw, (inner) => Property.int(inner, -100, 100)),
+    (items) => {
+      let twice = copy(items)
+      Arrays.reverse(mutable twice)
+      Arrays.reverse(mutable twice)
+      return twice == items
+    },
+  )
+}
+```
+
+`Property.int(draw, -100, 100)` draws a whole number from -100 up to but not including 100. `Property.list` draws a list of such items, up to 20 of them. The other choices are `Property.bool`, `Property.float`, `Property.pick` (one item of an array) and `Property.string`. A generator is an ordinary function, so a struct is built with ordinary code:
+
+```narra fragment
+function drawPoint(draw: Property.Draw): Point {
+  return Point { x: Property.int(draw, 0, 10), y: Property.int(draw, 0, 10) }
+}
+```
+
+A property that does not hold ends the test with the smallest failing input it found, and a line to run the same input again. Here the rule "no element is above 10" is wrong, and the test reports the smallest list that breaks it:
+
+```text
+FAIL - no element is above 10: property failed after 1 rounds, shrunk in 3 steps: [11]
+replay: NARRA_PROPERTY_SEED=1 NARRA_PROPERTY_ROUNDS=1
+```
+
+The first round found some list with an element above 10. The 3 steps are the edits that made the failing input smaller, and together they cut that list down to `[11]`, the smallest list that still fails.
+
+Run the test again with those two environment variables set and only that one round runs, with the same input. Set `NARRA_PROPERTY_ROUNDS` alone to run more rounds than the 100 of the default.
+
+The property must return `false` to fail. `Test.eq` inside a property stops the program at the first failure, so the search cannot try smaller inputs. For an input the rule does not apply to, return `true`.
+
+`Property.check` works in any function, not only in `test` blocks. When a program wants the failure as a value, to print its own report, call `Property.search` instead. It returns `Some(failure)` with the smallest `failure.value`, the `failure.seed` that makes it, and the number of `failure.rounds` and `failure.shrinks` it took, or `None` when every round held:
+
+```narra fragment
+if (Property.search(drawProgram, (program) => !crashes(program), rounds: 80) is Some(failure)) {
+  print(`seed ${failure.seed}: ${render(failure.value)}`)
+}
+```
+
 Next: [11. Files and the system](11-files-and-the-system.md).

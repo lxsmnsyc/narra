@@ -6,6 +6,7 @@
 // closure never returns a short limit, so a Test.panics closure gets 1 second
 // and its own message comes first.
 import * as Arrays from "std/array"
+import * as Options from "std/option"
 import * as Path from "std/path"
 import * as Str from "std/string"
 import * as Common from "testrunner/context"
@@ -42,6 +43,31 @@ export function collectCases(context: Context): Array<TestCase> uses io, alloc {
       variant: "model",
     })
   }
+  // The contract tests of std/test/property: std/tests/property*.nra.
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "property/property.nra",
+    path: Path.join(models, "property.nra"),
+    variant: "model",
+  })
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "property/property_replay.nra",
+    path: Path.join(models, "property_replay.nra"),
+    variant: "replay",
+  })
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "property/property_panics.nra",
+    path: Path.join(models, "property_panics.nra"),
+    variant: "propertypanics",
+  })
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "property/bad_environment",
+    path: Path.join(models, "property_replay.nra"),
+    variant: "badenvironment",
+  })
   Arrays.push(mutable cases, TestCase {
     suite: "std-tests",
     name: "models/map.nra/planted",
@@ -57,6 +83,15 @@ export function runCase(context: Context, testCase: TestCase): Result<bool, stri
   }
   if (testCase.variant == "model") {
     return runModel(context, testCase.path)
+  }
+  if (testCase.variant == "replay") {
+    return runPropertyReplay(context, testCase.path)
+  }
+  if (testCase.variant == "propertypanics") {
+    return runPropertyPanics(context, testCase.path)
+  }
+  if (testCase.variant == "badenvironment") {
+    return runPropertyBadEnvironment(context, testCase.path)
   }
   if (testCase.variant == "planted") {
     return runPlanted(context, testCase.path)
@@ -92,6 +127,69 @@ function runModel(context: Context, path: string): Result<bool, string> uses io,
   const result = Common.runNarrac(context, ["run", "-sanitize", path])
   if (result.code != 0 || !Str.contains(result.output, "model ok")) {
     return Err(`the model test failed: ${Common.describeRun(result)}`)
+  }
+  return Ok(true)
+}
+
+function runPropertyReplay(context: Context, path: string): Result<bool, string> uses io, alloc {
+  // The first run fails and prints a replay line; a second run with that line's variables fails the same way.
+  const first = Common.runNarrac(context, ["run", "-sanitize", path])
+  const firstText = `${first.output}${first.errorOutput}`
+  const marker = "replay: NARRA_PROPERTY_SEED="
+  if (first.code == 0 || !Str.contains(firstText, ": [91]") || !Str.contains(firstText, marker)) {
+    return Err(
+      `the property did not fail with [91] and a replay line: ${Common.describeRun(first)}`,
+    )
+  }
+  const afterMarker = Str.sliceFrom(
+    firstText,
+    Options.withDefault(Str.indexOf(firstText, marker), 0) + Str.length(marker),
+  )
+  const seed = Options.withDefault(Str.split(afterMarker, " "), [""])[0]
+  const second = Common.runNarracWith(
+    context,
+    "",
+    [`NARRA_PROPERTY_SEED=${seed}`, "NARRA_PROPERTY_ROUNDS=1"],
+    ["run", "-sanitize", path],
+  )
+  const secondText = `${second.output}${second.errorOutput}`
+  if (
+    second.code == 0 ||
+      !Str.contains(secondText, "property failed after 1 rounds") ||
+      !Str.contains(secondText, ": [91]") ||
+      !Str.contains(secondText, `NARRA_PROPERTY_SEED=${seed} NARRA_PROPERTY_ROUNDS=1`)
+  ) {
+    return Err(`the replay did not reproduce the failure: ${Common.describeRun(second)}`)
+  }
+  return Ok(true)
+}
+
+function runPropertyPanics(context: Context, path: string): Result<bool, string> uses io, alloc {
+  // Every test of the file passes: each one expects a panic that names the call.
+  const result = Common.runNarrac(context, ["test", "-sanitize", path])
+  if (result.code != 0 || !Str.contains(result.output, "6 passed, 0 failed")) {
+    return Err(`the property panic tests failed: ${Common.describeRun(result)}`)
+  }
+  return Ok(true)
+}
+
+function runPropertyBadEnvironment(
+  context: Context,
+  path: string,
+): Result<bool, string> uses io, alloc {
+  // A seed or a round count that is not a positive integer is a panic that names the variable.
+  const wants = [
+    ["NARRA_PROPERTY_SEED=abc", "NARRA_PROPERTY_SEED must be a positive integer, got \"abc\""],
+    ["NARRA_PROPERTY_SEED=0", "NARRA_PROPERTY_SEED must be a positive integer, got \"0\""],
+    ["NARRA_PROPERTY_ROUNDS=-3", "NARRA_PROPERTY_ROUNDS must be a positive integer, got \"-3\""],
+    ["NARRA_PROPERTY_ROUNDS=x1", "NARRA_PROPERTY_ROUNDS must be a positive integer, got \"x1\""],
+  ]
+  for (const want of Arrays.values(wants)) {
+    const result = Common.runNarracWith(context, "", [want[0]], ["run", "-sanitize", path])
+    const text = `${result.output}${result.errorOutput}`
+    if (result.code == 0 || !Str.contains(text, want[1])) {
+      return Err(`${want[0]} did not panic with ${want[1]}: ${Common.describeRun(result)}`)
+    }
   }
   return Ok(true)
 }

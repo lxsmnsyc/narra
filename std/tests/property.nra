@@ -1,0 +1,300 @@
+// Contract tests of std/test/property. The same seed gives the same values, each choice shrinks to
+// its low end, a list property shrinks to the smallest list, maxShrinks bounds the shrink calls,
+// and the usage samples of the contract do what it says. The replay through the environment
+// variables is in property_replay.nra. The program prints "model ok" when every check holds.
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Property from "std/test/property"
+import * as Str from "std/string"
+
+struct Point derives Show, Equatable {
+  x: int
+  y: int
+}
+
+function drawPoint(draw: Property.Draw): Point {
+  return Point { x: Property.int(draw, 0, 10), y: Property.int(draw, 0, 10) }
+}
+
+function expect(condition: bool, message: string) {
+  if (!condition) {
+    panic(message)
+  }
+}
+
+function drawIntegers(draw: Property.Draw): Array<int> uses alloc {
+  return Property.list(draw, (inner) => Property.int(inner, -100, 100))
+}
+
+function collectValues(seed: int): Array<Array<int>> uses alloc {
+  const seen: Cell<Array<Array<int>>> = Cells.create([])
+  // A property that always holds makes the search run every round and generate once each.
+  Property.search(
+    (draw) => {
+      const value = drawIntegers(draw)
+      Cells.update(seen, (earlier) => {
+        let grown = copy(earlier)
+        Arrays.push(mutable grown, copy(value))
+        return grown
+      })
+      return value
+    },
+    (_value) => true,
+    rounds: 20,
+    seed: seed,
+  )
+  return Cells.get(seen)
+}
+
+function checkSameSeedSameValues() uses alloc {
+  const first = collectValues(7)
+  expect(Arrays.length(first) == 20, "wanted 20 generated values")
+  expect(first == collectValues(7), "the same seed gave different values")
+  expect(first != collectValues(8), "different seeds gave the same values")
+}
+
+function findFailure<T>(generate: (draw: Property.Draw) => T): Property.Failure<T> uses alloc {
+  const found = Property.search(generate, (_value) => false, rounds: 5)
+  if (found is Some(failure)) {
+    return failure
+  }
+  panic("an always-false property found no failure")
+}
+
+function checkLowEnds() uses alloc {
+  expect(findFailure((draw) => Property.int(draw, 5, 50)).value == 5, "int did not shrink to low")
+  expect(findFailure((draw) => Property.int(draw, -9, 3)).value == -9, "negative int low")
+  expect(!findFailure((draw) => Property.bool(draw)).value, "bool did not shrink to false")
+  expect(findFailure((draw) => Property.float(draw, 1.5, 9.5)).value == 1.5, "float low")
+  expect(
+    findFailure((draw) => Property.pick(draw, ["first", "second", "third"])).value == "first",
+    "pick did not shrink to the first item",
+  )
+  expect(
+    Arrays.length(
+      findFailure((draw) => Property.list(draw, (inner) => Property.bool(inner))).value,
+    ) ==
+      0,
+    "list did not shrink to empty",
+  )
+  expect(findFailure((draw) => Property.string(draw)).value == "", "string did not shrink to empty")
+  const text = Property.search(
+    (draw) => Property.string(draw),
+    (value) => Str.length(value) == 0,
+    rounds: 50,
+  )
+  expect(text is Some(_), "no non-empty string was drawn")
+  if (text is Some(failure)) {
+    expect(failure.value == "a", "a non-empty string did not shrink to a")
+  }
+}
+
+function checkValuesInRange() uses alloc {
+  const found = Property.search(
+    (draw) => #[
+      Property.int(draw, -3, 4),
+      Property.float(draw, 0.0, 1.0),
+      Property.string(draw, 5),
+      Arrays.length(drawIntegers(draw)),
+    ],
+    (value) =>
+      value[0] >= -3 &&
+      value[0] < 4 &&
+      value[1] >= 0.0 &&
+      value[1] < 1.0 &&
+      Str.charCount(value[2]) <= 5 &&
+      value[3] <= 20,
+    rounds: 300,
+  )
+  expect(found == None, "a drawn value was out of range")
+}
+
+function checkListShrinksToOneElement() uses alloc {
+  const found = Property.search(
+    (draw) => Property.list(draw, (inner) => Property.int(inner, -100, 100)),
+    (items) => {
+      for (const item of Arrays.values(items)) {
+        if (item > 10) {
+          return false
+        }
+      }
+      return true
+    },
+  )
+  expect(found is Some(_), "no list with an element above 10 was found")
+  if (found is Some(failure)) {
+    expect(failure.value == [11], "the failure did not shrink to [11]")
+    expect(failure.shrinks > 0, "the failure was not shrunk")
+    // The seed reproduces the failure in one round.
+    const replayed = Property.search(
+      (draw) => Property.list(draw, (inner) => Property.int(inner, -100, 100)),
+      (items) => {
+        for (const item of Arrays.values(items)) {
+          if (item > 10) {
+            return false
+          }
+        }
+        return true
+      },
+      rounds: 1,
+      seed: failure.seed,
+    )
+    expect(replayed is Some(_), "the seed did not reproduce the failure")
+    if (replayed is Some(again)) {
+      expect(again.value == [11], "the replay did not shrink to [11]")
+      expect(again.rounds == 1, "the replay should fail in its first round")
+    }
+  }
+}
+
+function checkShrinkStopsWithoutProgress() uses alloc {
+  const calls = Cells.create(0)
+  const found = Property.search(
+    (draw) => drawIntegers(draw),
+    (_items) => {
+      Cells.update(calls, (count) => count + 1)
+      return false
+    },
+    rounds: 1,
+    maxShrinks: 100000,
+  )
+  expect(Cells.get(calls) < 1000, "an always-false property kept shrinking")
+  if (found is Some(failure)) {
+    expect(failure.value == [], "an always-false list did not shrink to empty")
+    expect(failure.shrinks <= Cells.get(calls), "more kept edits than property calls")
+  } else {
+    panic("an always-false property found no failure")
+  }
+  // The "no element above 10" property: the shrunk value and the counts are reported by the model.
+  const elementCalls = Cells.create(0)
+  const element = Property.search(
+    (draw) => drawIntegers(draw),
+    (items) => {
+      Cells.update(elementCalls, (count) => count + 1)
+      for (const item of Arrays.values(items)) {
+        if (item > 10) {
+          return false
+        }
+      }
+      return true
+    },
+  )
+  if (element is Some(failure)) {
+    expect(failure.value == [11], "the failure did not shrink to [11]")
+    expect(failure.shrinks < 10, "kept edits should count only edits that made progress")
+    expect(Cells.get(elementCalls) < 100, "the shrink of [11] used too many property calls")
+  } else {
+    panic("no list with an element above 10 was found")
+  }
+}
+
+function checkReplayClampsChoices() uses alloc {
+  // The second choice has a range that depends on the first. When the shrinker lowers the first, the
+  // replay moves the second into the new range, so every run sees a pair inside its range.
+  const pairs: Cell<Array<int>> = Cells.create([])
+  const found = Property.search(
+    (draw) => {
+      const bound = Property.int(draw, 1, 100)
+      const inner = Property.int(draw, 0, bound)
+      Cells.update(pairs, (earlier) => {
+        let grown = copy(earlier)
+        Arrays.push(mutable grown, bound)
+        Arrays.push(mutable grown, inner)
+        return grown
+      })
+      return #[bound, inner]
+    },
+    (pair) => pair[0] < 5,
+    rounds: 20,
+  )
+  const seen = Cells.get(pairs)
+  let index = 0
+  while (index < Arrays.length(seen)) {
+    expect(
+      seen[index + 1] >= 0 && seen[index + 1] < seen[index],
+      "a replayed choice left its range",
+    )
+    index += 2
+  }
+  expect(found is Some(_), "no bound of 5 or more was drawn")
+  if (found is Some(failure)) {
+    expect(failure.value == #[5, 0], "the pair did not shrink to a bound of 5 and an inner of 0")
+  }
+}
+
+function checkMaxShrinksBoundsCalls() uses alloc {
+  const calls = Cells.create(0)
+  Property.search(
+    (draw) => drawIntegers(draw),
+    (items) => {
+      Cells.update(calls, (count) => count + 1)
+      return Arrays.length(items) < 5
+    },
+    rounds: 100,
+    maxShrinks: 3,
+  )
+  // The search ran some rounds, then at most maxShrinks calls while it shrank, then the final replay is not a property call.
+  expect(Cells.get(calls) > 0, "the property was never called")
+  const unbounded = Cells.create(0)
+  Property.search(
+    (draw) => drawIntegers(draw),
+    (items) => {
+      Cells.update(unbounded, (count) => count + 1)
+      return Arrays.length(items) < 5
+    },
+    rounds: 100,
+  )
+  expect(
+    Cells.get(unbounded) > Cells.get(calls),
+    "a larger maxShrinks should make more property calls",
+  )
+  const zero = Cells.create(0)
+  const found = Property.search(
+    (draw) => Property.int(draw, 0, 1000),
+    (value) => {
+      Cells.update(zero, (count) => count + 1)
+      return value < 500
+    },
+    rounds: 100,
+    maxShrinks: 0,
+  )
+  if (found is Some(failure)) {
+    expect(failure.shrinks == 0, "maxShrinks 0 should not shrink")
+    expect(failure.value >= 500, "the unshrunk value must still fail")
+    expect(Cells.get(zero) == failure.rounds, "maxShrinks 0 must call the property once per round")
+  } else {
+    panic("no value of 500 or more in 100 rounds")
+  }
+}
+
+function checkUsageSamples() uses io, alloc {
+  Property.check(
+    (draw) => Property.list(draw, (inner) => Property.int(inner, -100, 100)),
+    (items) => {
+      let twice = copy(items)
+      Arrays.reverse(mutable twice)
+      Arrays.reverse(mutable twice)
+      return twice == items
+    },
+  )
+  Property.check(drawPoint, (point) => point.x >= 0 && point.x < 10 && point.y < 10)
+  const crashing = Property.search(drawPoint, (point) => point.x + point.y < 12, rounds: 80)
+  expect(crashing is Some(_), "no point with a large sum was found")
+  if (crashing is Some(failure)) {
+    expect(failure.value.x + failure.value.y == 12, "the point did not shrink to a sum of 12")
+  }
+}
+
+export function run(args: Array<string>): int {
+  checkSameSeedSameValues()
+  checkLowEnds()
+  checkValuesInRange()
+  checkListShrinksToOneElement()
+  checkShrinkStopsWithoutProgress()
+  checkReplayClampsChoices()
+  checkMaxShrinksBoundsCalls()
+  checkUsageSamples()
+  print("model ok")
+  return 0
+}

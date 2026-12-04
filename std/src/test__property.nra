@@ -1,0 +1,489 @@
+// std/test/property: property-based tests. A generator is a plain function of a `Draw`. Every
+// random choice it makes is recorded on a tape, and a failing input is shrunk by editing the tape
+// (dropping spans, moving choices to their low end) and running the generator again, so no
+// generator needs a shrinker of its own.
+
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Env from "std/env"
+import * as Float from "std/float"
+import * as Int from "std/int"
+import * as Random from "std/random"
+import * as Ranges from "std/range"
+import * as Str from "std/string"
+
+const MAX_INT = 9223372036854775807
+const FLOAT_STEPS = 9007199254740992
+const CONTINUE_SPAN = 10
+
+// The characters `string` draws from, the first one is the low end. ASCII letters, digits and
+// punctuation come first, then whitespace, then multibyte characters.
+const STRING_ALPHABET: Array<string> = [
+  "a",
+  "b",
+  "c",
+  "d",
+  "e",
+  "f",
+  "g",
+  "h",
+  "i",
+  "j",
+  "k",
+  "l",
+  "m",
+  "n",
+  "o",
+  "p",
+  "q",
+  "r",
+  "s",
+  "t",
+  "u",
+  "v",
+  "w",
+  "x",
+  "y",
+  "z",
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F",
+  "G",
+  "H",
+  "I",
+  "J",
+  "K",
+  "L",
+  "M",
+  "N",
+  "O",
+  "P",
+  "Q",
+  "R",
+  "S",
+  "T",
+  "U",
+  "V",
+  "W",
+  "X",
+  "Y",
+  "Z",
+  "0",
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+  "_",
+  "-",
+  ".",
+  ",",
+  ":",
+  ";",
+  "!",
+  "?",
+  "\"",
+  "'",
+  "(",
+  ")",
+  "[",
+  "]",
+  "{",
+  "}",
+  "/",
+  "\\",
+  "+",
+  "*",
+  "=",
+  "<",
+  ">",
+  "#",
+  "$",
+  "%",
+  "&",
+  "@",
+  "^",
+  "`",
+  "|",
+  "~",
+  " ",
+  "\n",
+  "\t",
+  "\r",
+  "\u{e9}",
+  "\u{df}",
+  "\u{3b1}",
+  "\u{416}",
+  "\u{4e16}",
+  "\u{3042}",
+  "\u{1f600}",
+]
+
+// One recorded choice. The links form a chain through cells, so recording a choice never copies
+// the choices before it.
+struct Link {
+  offset: int
+  next: Cell<Option<Link>>
+}
+
+/// The handle a generator reads its choices from. It records them and replays them, and every
+/// copy of the handle shares one tape.
+export opaque struct Draw {
+  replay: Cell<Array<int>>
+  first: Cell<Option<Link>>
+  last: Cell<Cell<Option<Link>>>
+  position: Cell<int>
+  random: Cell<Random.Random>
+  fresh: bool
+}
+
+/// What `search` gives back for a property that failed.
+export struct Failure<T> {
+  value: T
+  seed: int
+  rounds: int
+  shrinks: int
+}
+
+struct Run<T> {
+  value: T
+  tape: Array<int>
+}
+
+function startDraw(replay: Array<int>, seed: int, fresh: bool): Draw uses alloc {
+  const first: Cell<Option<Link>> = Cells.create(None)
+  return Draw {
+    replay: Cells.create(replay),
+    first: first,
+    last: Cells.create(first),
+    position: Cells.create(0),
+    random: Cells.create(Random.seeded(seed)),
+    fresh: fresh,
+  }
+}
+
+function recordChoice(draw: Draw, offset: int) uses alloc {
+  const slot = Cells.get(draw.last)
+  const next: Cell<Option<Link>> = Cells.create(None)
+  Cells.set(slot, Some(Link { offset: offset, next: next }))
+  Cells.set(draw.last, next)
+}
+
+function collectTape(draw: Draw): Array<int> uses alloc {
+  let tape: Array<int> = []
+  let slot = draw.first
+  let more = true
+  while (more) {
+    const link = Cells.get(slot)
+    if (link is Some(found)) {
+      Arrays.push(mutable tape, found.offset)
+      // Clear each slot as the chain is walked, so freeing the chain never recurses deeply.
+      Cells.set(slot, None)
+      slot = found.next
+    } else {
+      more = false
+    }
+  }
+  return tape
+}
+
+function drawFresh(draw: Draw, span: int): int {
+  let random = copy(Cells.get(draw.random))
+  const offset = Random.nextInt(mutable random, 0, span)
+  Cells.set(draw.random, random)
+  if (offset is Some(value)) {
+    return value
+  }
+  return 0
+}
+
+function choose(draw: Draw, span: int): int uses alloc {
+  const position = Cells.get(draw.position)
+  Cells.set(draw.position, position + 1)
+  const replay = Cells.get(draw.replay)
+  let offset = 0
+  if (position < Arrays.length(replay)) {
+    // A replayed choice outside its range moves into the range.
+    offset = replay[position]
+    if (offset < 0) {
+      offset = 0
+    }
+    if (offset >= span) {
+      offset = span - 1
+    }
+  } else if (draw.fresh) {
+    offset = drawFresh(draw, span)
+  }
+  recordChoice(draw, offset)
+  return offset
+}
+
+function computeSpan(low: int, high: int): int {
+  const span = high - low
+  if (span <= 0) {
+    return MAX_INT
+  }
+  return span
+}
+
+/// Draws an integer from `low` up to but not including `high`. It shrinks toward `low`. Panics when `low` is not below `high`. A span too wide for `int` is capped at the largest `int`, so `int(MIN, MAX)` never gives values near `high`.
+export function int(draw: Draw, low: int, high: int): int uses alloc {
+  if (low >= high) {
+    panic(
+      `Property.int needs low < high, got low ${Int.toString(low)} and high ${Int.toString(high)}`,
+    )
+  }
+  return low + choose(draw, computeSpan(low, high))
+}
+
+/// Draws a boolean. It shrinks toward `false`.
+export function bool(draw: Draw): bool uses alloc {
+  return choose(draw, 2) == 1
+}
+
+function isFinite(value: f64): bool {
+  return value - value == 0.0
+}
+
+/// Draws a float from `low` up to but not including `high`. It shrinks toward `low`. Panics when `low` is not below `high` or a bound is not finite.
+export function float(draw: Draw, low: f64, high: f64): f64 uses alloc {
+  if (!isFinite(low) || !isFinite(high) || low >= high) {
+    panic(
+      `Property.float needs finite bounds with low < high, got low ${Float.toString(low)} and high ${Float.toString(high)}`,
+    )
+  }
+  const step = choose(draw, FLOAT_STEPS)
+  const value = low + (high - low) * (Float.fromInt(step) / Float.fromInt(FLOAT_STEPS))
+  if (value >= high) {
+    return low
+  }
+  return value
+}
+
+/// Draws one of the items. It shrinks toward the first item. Panics on an empty array.
+export function pick<T>(draw: Draw, items: Array<T>): T uses alloc {
+  const count = Arrays.length(items)
+  if (count == 0) {
+    panic("Property.pick needs at least one item, got an empty array")
+  }
+  return copy(items[choose(draw, count)])
+}
+
+function hasMore(draw: Draw): bool uses alloc {
+  return choose(draw, CONTINUE_SPAN) != 0
+}
+
+/// Draws a list of up to `maxLength` items, each made by `item`. The length is one "one more item?" choice per item, so it shrinks toward the empty list and a span of choices drops whole items.
+export function list<T, effect E>(
+  draw: Draw,
+  item: (draw: Draw) => T uses E,
+  maxLength: int = 20,
+): Array<T> uses E, alloc {
+  let items: Array<T> = []
+  while (Arrays.length(items) < maxLength && hasMore(draw)) {
+    Arrays.push(mutable items, item(draw))
+  }
+  return items
+}
+
+/// Draws text of up to `maxLength` characters from ASCII, whitespace and a few multibyte characters. It shrinks toward short text of `a`.
+export function string(draw: Draw, maxLength: int = 20): string uses alloc {
+  let builder = Str.builder()
+  let count = 0
+  while (count < maxLength && hasMore(draw)) {
+    Str.append(mutable builder, pick(draw, STRING_ALPHABET))
+    count += 1
+  }
+  return Str.build(builder)
+}
+
+function runGenerator<T, effect E>(
+  generate: (draw: Draw) => T uses E,
+  draw: Draw,
+): Run<T> uses E, alloc {
+  const value = generate(draw)
+  return Run { value: value, tape: collectTape(draw) }
+}
+
+function replayTape<T, effect E>(
+  generate: (draw: Draw) => T uses E,
+  tape: Array<int>,
+): Run<T> uses E, alloc {
+  return runGenerator(generate, startDraw(tape, 0, false))
+}
+
+struct Shrinker {
+  tape: Array<int>
+  calls: int
+  kept: int
+}
+
+function isSmaller(candidate: Array<int>, current: Array<int>): bool {
+  const candidateLength = Arrays.length(candidate)
+  const currentLength = Arrays.length(current)
+  if (candidateLength != currentLength) {
+    return candidateLength < currentLength
+  }
+  for (const index of Ranges.upTo(candidateLength)) {
+    if (candidate[index] != current[index]) {
+      return candidate[index] < current[index]
+    }
+  }
+  return false
+}
+
+function tryCandidate<T, effect E, effect F>(
+  generate: (draw: Draw) => T uses E,
+  property: (value: T) => bool uses F,
+  mutable shrinker: Shrinker,
+  candidate: Array<int>,
+  maxShrinks: int,
+): bool uses E, F, alloc {
+  if (shrinker.calls >= maxShrinks) {
+    return false
+  }
+  shrinker.calls += 1
+  const run = replayTape(generate, candidate)
+  if (property(run.value)) {
+    return false
+  }
+  // Keep the tape the run consumed (it is clamped and may be shorter), only when it is smaller.
+  if (!isSmaller(run.tape, shrinker.tape)) {
+    return false
+  }
+  shrinker.tape = copy(run.tape)
+  shrinker.kept += 1
+  return true
+}
+
+function dropSpan(tape: Array<int>, start: int, size: int): Array<int> uses alloc {
+  let candidate: Array<int> = []
+  const length = Arrays.length(tape)
+  for (const index of Ranges.upTo(length)) {
+    if (index < start || index >= start + size) {
+      Arrays.push(mutable candidate, tape[index])
+    }
+  }
+  return candidate
+}
+
+function withChoice(tape: Array<int>, index: int, offset: int): Array<int> uses alloc {
+  let candidate = copy(tape)
+  candidate[index] = offset
+  return candidate
+}
+
+function shrinkTape<T, effect E, effect F>(
+  generate: (draw: Draw) => T uses E,
+  property: (value: T) => bool uses F,
+  tape: Array<int>,
+  maxShrinks: int,
+): Shrinker uses E, F, alloc {
+  let shrinker = Shrinker { tape: copy(tape), calls: 0, kept: 0 }
+  let changed = true
+  while (changed && shrinker.calls < maxShrinks) {
+    const kept = shrinker.kept
+    // Drop spans of choices, the largest first.
+    for (const size of [8, 4, 2, 1]) {
+      let start = Arrays.length(shrinker.tape) - size
+      while (start >= 0 && shrinker.calls < maxShrinks) {
+        if (start + size <= Arrays.length(shrinker.tape)) {
+          const candidate = dropSpan(shrinker.tape, start, size)
+          tryCandidate(generate, property, mutable shrinker, candidate, maxShrinks)
+        }
+        start -= 1
+      }
+    }
+    // Set each choice to its low end.
+    let zeroIndex = 0
+    while (zeroIndex < Arrays.length(shrinker.tape) && shrinker.calls < maxShrinks) {
+      if (shrinker.tape[zeroIndex] != 0) {
+        const candidate = withChoice(shrinker.tape, zeroIndex, 0)
+        tryCandidate(generate, property, mutable shrinker, candidate, maxShrinks)
+      }
+      zeroIndex += 1
+    }
+    // Halve the distance of each choice to its low end until the property stops failing.
+    let halveIndex = 0
+    while (halveIndex < Arrays.length(shrinker.tape) && shrinker.calls < maxShrinks) {
+      let passing = 0
+      let failing = shrinker.tape[halveIndex]
+      while (failing - passing > 1 && shrinker.calls < maxShrinks) {
+        const middle = passing + (failing - passing) / 2
+        const candidate = withChoice(shrinker.tape, halveIndex, middle)
+        if (tryCandidate(generate, property, mutable shrinker, candidate, maxShrinks)) {
+          failing = middle
+        } else {
+          passing = middle
+        }
+        if (halveIndex >= Arrays.length(shrinker.tape)) {
+          failing = passing
+        }
+      }
+      halveIndex += 1
+    }
+    changed = shrinker.kept != kept
+  }
+  return shrinker
+}
+
+/// Runs the generator and the property for `rounds` rounds, round `n` from seed `seed + n`. Gives the shrunk failure of the first round whose property returns `false`, or `None`. It never panics for a failing property, so test runners and scripts can print their own report.
+export function search<T, effect E, effect F>(
+  generate: (draw: Draw) => T uses E,
+  property: (value: T) => bool uses F,
+  rounds: int = 100,
+  seed: int = 1,
+  maxShrinks: int = 500,
+): Option<Failure<T>> uses E, F, alloc {
+  for (const round of Ranges.upTo(rounds)) {
+    const roundSeed = seed + round
+    const run = runGenerator(generate, startDraw([], roundSeed, true))
+    if (!property(run.value)) {
+      const shrinker = shrinkTape(generate, property, run.tape, maxShrinks)
+      const shrunk = replayTape(generate, shrinker.tape)
+      return Some(Failure {
+        value: shrunk.value,
+        seed: roundSeed,
+        rounds: round + 1,
+        shrinks: shrinker.kept,
+      })
+    }
+  }
+  return None
+}
+
+function readPositiveEnvironment(name: string, fallback: int): int uses io, alloc {
+  if (Env.get(name) is Some(text)) {
+    const parsed = Int.parse(text, 10)
+    if (parsed is Ok(number)) {
+      if (number > 0) {
+        return number
+      }
+    }
+    panic(`${name} must be a positive integer, got "${text}"`)
+  }
+  return fallback
+}
+
+/// Runs the property like `search` and panics with the shrunk input, the seed and a replay line when it fails. `NARRA_PROPERTY_SEED` sets the first seed and `NARRA_PROPERTY_ROUNDS` the number of rounds.
+export function check<T: Show, effect E, effect F>(
+  generate: (draw: Draw) => T uses E,
+  property: (value: T) => bool uses F,
+  rounds: int = 100,
+) uses E, F, alloc, io {
+  const seed = readPositiveEnvironment("NARRA_PROPERTY_SEED", 1)
+  const roundCount = readPositiveEnvironment("NARRA_PROPERTY_ROUNDS", rounds)
+  if (search(generate, property, rounds: roundCount, seed: seed) is Some(failure)) {
+    panic(
+      `property failed after ${Int.toString(failure.rounds)} rounds, shrunk in ${Int.toString(failure.shrinks)} steps: ${Show.show(failure.value)}\nreplay: NARRA_PROPERTY_SEED=${Int.toString(failure.seed)} NARRA_PROPERTY_ROUNDS=1`,
+    )
+  }
+}

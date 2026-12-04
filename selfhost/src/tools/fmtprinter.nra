@@ -397,6 +397,41 @@ export function hasLeading(printer: Printer, anchor: string): bool uses alloc {
   return Arrays.length(getLeading(printer, anchor)) > 0
 }
 
+export struct TakenComments {
+  printer: Printer
+  document: Doc // the comments as suffixes, which wait for the end of the line
+  count: int
+}
+
+export function takeLeadingAsSuffixes(
+  printer: Printer,
+  anchor: string,
+): TakenComments from printer uses alloc {
+  // A comment before an opening brace cannot stay there when it is a line comment; as a suffix it
+  // goes inside the block, which is where it attaches when the output is read again.
+  const leading = getLeadingBefore(printer, anchor, 2147483647)
+  let hasLine = false
+  for (const index of Arrays.values(leading)) {
+    if (!(printer.trivia.comments[index].kind is CommentKind.Block)) {
+      hasLine = true
+    }
+  }
+  if (!hasLine) {
+    return TakenComments { printer: Printer { ...printer }, document: Docs.concat([]), count: 0 }
+  }
+  let parts: Array<Doc> = []
+  for (const index of Arrays.values(leading)) {
+    const comment = printer.trivia.comments[index]
+    Arrays.push(mutable parts, Doc.LineSuffix(Docs.concat([Docs.text(" "), printComment(comment)])))
+  }
+  Arrays.push(mutable parts, Doc.BreakParent)
+  return TakenComments {
+    printer: removeComments(printer, anchor, leading),
+    document: Docs.concat(parts),
+    count: Arrays.length(leading),
+  }
+}
+
 export function getLeadingBefore(
   printer: Printer,
   anchor: string,
@@ -1130,15 +1165,11 @@ export function printUses(
   if (!isBare && Arrays.length(effects) != 1) {
     list = Docs.concat([Docs.text("("), list, Docs.text(")")])
   }
-  // A line comment after `uses` ends its line, so the effects go to the next one.
-  let separator = Docs.text(" ")
-  if (hasTrailingLineCommentBefore(printer, ownerKey, 2147483647)) {
-    separator = Docs.indent(Docs.concat([Doc.HardLine]))
-  }
+  // A line comment after `uses` waits for the end of the line, which is inside the block.
   return Docs.concat([
     Docs.text(" "),
     withComments(printer, ownerKey, Docs.text("uses")),
-    separator,
+    Docs.text(" "),
     list,
   ])
 }

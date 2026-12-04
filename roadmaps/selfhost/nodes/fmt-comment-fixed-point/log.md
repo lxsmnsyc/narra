@@ -9,3 +9,15 @@
 - Order guard in the doc printer: a block comment that is about to be written while a line comment waits for the end of the line is queued behind it on a line of its own. It turns several "comment not printed" errors into output that a second run may still move.
 - Goldens changed: `comment_paren_ends`, `comment_import_lines`, `comment_callee_paren` (comments stay with their node). New samples: `comment_dropped_positions`, `comment_fixed_point`.
 - Compared base and branch `fmt --stdin` over 2287 `.nra` files (testdata, std, packages, examples, bench): only the three goldens above and the two new samples differ.
+
+Second pass (coordinator follow-up):
+
+- Rebuilt, then ran the exhaustive script again on the 51 old samples. Blocks that split a token were failing in the script only, so the suite now skips them like the script does. Base: 92 positions.
+- Tree changed (1): `return (// c` / `x // t` / `).y` printed `return // c` then `x.y`. `printReturned` wraps a value that starts with a line comment in parentheses.
+- fmt errors (3): `((1 // c` / `// d` / `) /* x */ + 2)` came out in the wrong order; `for await` and conditional cases with a comment before the parenthesis; fixed with the attach rule for an own-line block comment inside parentheses, `printKeptParentheses`, and the doc printer queueing every comment behind a waiting line comment.
+- Also fixed while reading the new sample: dropped comments in `for (const #[a, mutable b /* c */] of xs)` and `break /* c */ label`; a callee comment that put `(` on the next line; the `uses` line break; a comment before the body brace of a function.
+- Family "second comment next to a line comment that waits for the end of the line": the waiting comment goes inside the block (`OpenLine`) and every other comment moves with it, on its own line, in source order. Per node, the comment that follows a line comment moves to where a second run attaches it (next alternative, pattern, before `else`, first argument).
+- oxfmt 0.66.0 (npx) on an equivalent TypeScript snippet for `comment_paren_ends.nra 4:4`: keeps the comments and is stable on a second run, so the `KNOWN_FAILURES` entries are gone.
+- Left: 7 positions (see outcome.md). They need comments on the head of `for await` or on the subject of `is` to attach to nodes that do not exist.
+- Compared base and branch `fmt --stdin` over 2288 files: only the seven comment samples differ.
+- Full test run: `PASS, 12615 cases`.

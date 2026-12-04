@@ -64,7 +64,7 @@ Set `NARRA_CHECK_LEAKS=1` when running a program to report allocations that are 
 
 - `narrac fmt` moves a comment written after `function`, `export` or `test`, or a block comment in a declaration header, to a line above the declaration.
 - A line comment in a declaration or statement header (after the result type, `uses`, `from`, a loop head) that waits for the end of the line is printed as the first line inside the block that follows, which is where it attaches when the output is read again.
-- 2 comment positions are known fmt failures, listed in `selfhost/tests/src/fmtcomments.nra`. The exhaustive run (`NARRA_FMT_COMMENTS_GAPS=-1`) over the `testdata/fmt/comment_*` samples still finds positions where a comment lands differently on a second run, most of them next to a comment that is already in the sample (`comment_paren_*`, `comment_is_subject`, `comment_line_between_parts`); `roadmaps/selfhost/nodes/fmt-comment-fixed-point/outcome.md` lists them.
+- No comment position in the default `fmt-comments` run is a known fmt failure (`KNOWN_FAILURES` in `selfhost/tests/src/fmtcomments.nra` is empty). `sh scripts/fmt-comments-exhaustive.sh` tries every token gap of the `testdata/fmt/comment_*` samples and still finds 7 positions where a second run moves a comment that is already next to another comment (a `for await` head, an `is` with an or-pattern, a binary operand in parentheses); `roadmaps/selfhost/nodes/fmt-comment-fixed-point/outcome.md` lists them.
 - The `fmt-comments` suite puts one comment in a token gap of a sample and runs the `fmt-stable` checks on the result. `NARRA_FMT_COMMENTS_SEED` sets the base seed and `NARRA_FMT_COMMENTS_GAPS` the gaps per file.
 
 ## Generated and differential tests

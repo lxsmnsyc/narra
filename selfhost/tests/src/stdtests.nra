@@ -32,12 +32,34 @@ export function collectCases(context: Context): Array<TestCase> uses io, alloc {
     path: builds,
     variant: "builds",
   })
+  // The model tests of std/tests/models: each runs under the sanitizers and must print "ok".
+  const models = Path.join(Path.join(context.repository, "std"), "tests")
+  for (const path of Arrays.values(Files.listPaths(Path.join(models, "models"), ".nra"))) {
+    Arrays.push(mutable cases, TestCase {
+      suite: "std-tests",
+      name: `models/${Path.basename(path)}`,
+      path: path,
+      variant: "model",
+    })
+  }
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "models/map.nra/planted",
+    path: Path.join(Path.join(models, "models"), "map.nra"),
+    variant: "planted",
+  })
   return cases
 }
 
 export function runCase(context: Context, testCase: TestCase): Result<bool, string> uses io, alloc {
   if (testCase.variant == "builds") {
     return runBuilds(context, testCase.path)
+  }
+  if (testCase.variant == "model") {
+    return runModel(context, testCase.path)
+  }
+  if (testCase.variant == "planted") {
+    return runPlanted(context, testCase.path)
   }
   const want = Common.readExpected(Files.replaceSuffix(testCase.path, ".nra", ".want"))
   if (want is Err(message)) {
@@ -61,6 +83,34 @@ export function runCase(context: Context, testCase: TestCase): Result<bool, stri
     !Str.contains(result.output, "next test") || !Str.contains(result.output, "1 passed, 1 failed")
   ) {
     return Err(`the run did not go on after the failure: ${Common.describeRun(result)}`)
+  }
+  return Ok(true)
+}
+
+function runModel(context: Context, path: string): Result<bool, string> uses io, alloc {
+  // NARRA_MODEL_ROUNDS and NARRA_MODEL_SEED reach the model test through the environment.
+  const result = Common.runNarrac(context, ["run", "-sanitize", path])
+  if (result.code != 0 || !Str.contains(result.output, "model ok")) {
+    return Err(`the model test failed: ${Common.describeRun(result)}`)
+  }
+  return Ok(true)
+}
+
+function runPlanted(context: Context, path: string): Result<bool, string> uses io, alloc {
+  // A removal that drops one entry too many must fail and name its seed and the plant flag.
+  const result = Common.runNarracWith(
+    context,
+    "",
+    ["NARRA_MODEL_PLANT=1"],
+    ["run", "-sanitize", path],
+  )
+  if (
+    result.code == 0 ||
+      !Str.contains(result.output, "model mismatch, seed ") ||
+      !Str.contains(result.output, "replay: NARRA_MODEL_PLANT=1 ") ||
+      !Str.contains(result.output, "remove(")
+  ) {
+    return Err(`the planted bug was not caught: ${Common.describeRun(result)}`)
   }
   return Ok(true)
 }

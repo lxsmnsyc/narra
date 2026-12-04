@@ -1,0 +1,291 @@
+// Model-based test of Set. Random operation lists run against a Set<int> and against a model: an
+// array of the distinct values in the order they were added, searched linearly. Every result and
+// the final contents must match. A mismatch prints the seed and the shortest operation list found
+// by dropping operations.
+//
+// NARRA_MODEL_ROUNDS sets the number of lists (default 150), NARRA_MODEL_SEED the first seed.
+import * as Arrays from "std/array"
+import * as Env from "std/env"
+import * as Int from "std/int"
+import * as Options from "std/option"
+import * as Random from "std/random"
+import * as Ranges from "std/range"
+import * as Sets from "std/set"
+import { Set } from "std/set"
+
+const ADD = 0
+const REMOVE = 1
+const HAS = 2
+const CLEAR = 3
+const UNION = 4
+const INTERSECTION = 5
+const DIFFERENCE = 6
+const COPY_THEN_ADD = 7
+const KIND_COUNT = 8
+
+struct Operation {
+  kind: int
+  key: int
+}
+
+function describeOperation(operation: Operation): string uses alloc {
+  const key = Int.toString(operation.key)
+  if (operation.kind == ADD) {
+    return `add(${key})`
+  }
+  if (operation.kind == REMOVE) {
+    return `remove(${key})`
+  }
+  if (operation.kind == HAS) {
+    return `has(${key})`
+  }
+  if (operation.kind == CLEAR) {
+    return "clear()"
+  }
+  if (operation.kind == UNION) {
+    return `union(other ${key})`
+  }
+  if (operation.kind == INTERSECTION) {
+    return `intersection(other ${key})`
+  }
+  if (operation.kind == DIFFERENCE) {
+    return `difference(other ${key})`
+  }
+  return `copyThenAdd(${key})`
+}
+
+function describeOperations(operations: Array<Operation>): string uses alloc {
+  let text = ""
+  for (const operation of Arrays.values(operations)) {
+    text = `${text}  ${describeOperation(operation)}\n`
+  }
+  return text
+}
+
+function generateOperations(seed: int): Array<Operation> uses alloc {
+  let random = Random.seeded(seed)
+  const keyRanges = [3, 8, 40, 300]
+  const keyRange = keyRanges[Options.withDefault(Random.nextInt(mutable random, 0, 4), 0)]
+  const count = Options.withDefault(Random.nextInt(mutable random, 1, 700), 1)
+  let operations: Array<Operation> = []
+  for (const _ of Ranges.upTo(count)) {
+    const kind = Options.withDefault(Random.nextInt(mutable random, 0, KIND_COUNT), 0)
+    let key = Options.withDefault(Random.nextInt(mutable random, 0, keyRange), 0)
+    // For the three set operations, key is the seed of a small second set.
+    if (kind >= UNION && kind <= DIFFERENCE) {
+      key = Options.withDefault(Random.nextInt(mutable random, 0, 100000), 0)
+    }
+    Arrays.push(mutable operations, Operation { kind: kind, key: key })
+  }
+  return operations
+}
+
+function buildOtherValues(seed: int, keyRange: int): Array<int> uses alloc {
+  // The set and the model both start from these values.
+  let random = Random.seeded(seed)
+  let values: Array<int> = []
+  const count = Options.withDefault(Random.nextInt(mutable random, 0, 12), 0)
+  for (const _ of Ranges.upTo(count)) {
+    Arrays.push(mutable values, Options.withDefault(Random.nextInt(mutable random, 0, keyRange), 0))
+  }
+  return values
+}
+
+function modelAdd(model: Array<int>, value: int): Array<int> uses alloc {
+  let result = copy(model)
+  if (!Arrays.contains(model, value)) {
+    Arrays.push(mutable result, value)
+  }
+  return result
+}
+
+function modelRemove(model: Array<int>, value: int): Array<int> uses alloc {
+  let result: Array<int> = []
+  for (const item of Arrays.values(model)) {
+    if (item != value) {
+      Arrays.push(mutable result, item)
+    }
+  }
+  return result
+}
+
+function modelUnion(first: Array<int>, second: Array<int>): Array<int> uses alloc {
+  let result = copy(first)
+  for (const item of Arrays.values(second)) {
+    result = modelAdd(result, item)
+  }
+  return result
+}
+
+function modelIntersection(first: Array<int>, second: Array<int>): Array<int> uses alloc {
+  let result: Array<int> = []
+  for (const item of Arrays.values(first)) {
+    if (Arrays.contains(second, item)) {
+      Arrays.push(mutable result, item)
+    }
+  }
+  return result
+}
+
+function modelDifference(first: Array<int>, second: Array<int>): Array<int> uses alloc {
+  let result: Array<int> = []
+  for (const item of Arrays.values(first)) {
+    if (!Arrays.contains(second, item)) {
+      Arrays.push(mutable result, item)
+    }
+  }
+  return result
+}
+
+function buildSet(values: Array<int>): Set<int> uses alloc {
+  let set: Set<int> = Sets.create()
+  for (const value of Arrays.values(values)) {
+    Sets.add(mutable set, value)
+  }
+  return set
+}
+
+function describeValues(values: Array<int>): string uses alloc {
+  let text = "["
+  for (const value of Arrays.values(values)) {
+    text = `${text}${Int.toString(value)} `
+  }
+  return `${text}]`
+}
+
+function findDifference(set: Set<int>, model: Array<int>): Option<string> uses alloc {
+  if (Sets.size(set) != Arrays.length(model)) {
+    return Some(`size ${Int.toString(Sets.size(set))}, model ${Int.toString(Arrays.length(model))}`)
+  }
+  const values = Sets.values(set)
+  if (values != model) {
+    return Some(`values ${describeValues(values)}, model ${describeValues(model)}`)
+  }
+  // Iteration, empty sets included: values must come in insertion order, one visit each.
+  let visited = 0
+  for (const #[position, value] of Arrays.entries(values)) {
+    if (value != model[position]) {
+      return Some(`value ${Int.toString(position)} is not in insertion order`)
+    }
+    visited++
+  }
+  if (visited != Arrays.length(model) || Arrays.length(values) != Arrays.length(model)) {
+    return Some("iteration count differs")
+  }
+  if (Sets.has(set, -1)) {
+    return Some("has(-1) found a value that was never added")
+  }
+  for (const value of Arrays.values(model)) {
+    if (!Sets.has(set, value)) {
+      return Some(`has(${Int.toString(value)}) is false`)
+    }
+  }
+  return None
+}
+
+function runOperations(operations: Array<Operation>): Option<string> uses alloc {
+  let set: Set<int> = Sets.create()
+  let model: Array<int> = []
+  for (const #[index, operation] of Arrays.entries(operations)) {
+    const where = `after operation ${Int.toString(index)} ${describeOperation(operation)}`
+    if (operation.kind == ADD) {
+      const added = Sets.add(mutable set, operation.key)
+      if (added != !Arrays.contains(model, operation.key)) {
+        return Some(`${where}: add returned ${Show.show(added)}`)
+      }
+      model = modelAdd(model, operation.key)
+    } else if (operation.kind == REMOVE) {
+      const removed = Sets.remove(mutable set, operation.key)
+      if (removed != Arrays.contains(model, operation.key)) {
+        return Some(`${where}: remove returned ${Show.show(removed)}`)
+      }
+      model = modelRemove(model, operation.key)
+    } else if (operation.kind == HAS) {
+      if (Sets.has(set, operation.key) != Arrays.contains(model, operation.key)) {
+        return Some(`${where}: has differs`)
+      }
+    } else if (operation.kind == CLEAR) {
+      set = Sets.create()
+      model = []
+    } else if (operation.kind >= UNION && operation.kind <= DIFFERENCE) {
+      const otherValues = buildOtherValues(operation.key, 12)
+      const other = buildSet(otherValues)
+      const otherModel = modelUnion([], otherValues)
+      if (operation.kind == UNION) {
+        set = Sets.union(set, other)
+        model = modelUnion(model, otherModel)
+      } else if (operation.kind == INTERSECTION) {
+        set = Sets.intersection(set, other)
+        model = modelIntersection(model, otherModel)
+      } else {
+        set = Sets.difference(set, other)
+        model = modelDifference(model, otherModel)
+      }
+    } else {
+      // A copy must not follow later writes to the original.
+      const snapshot = copy(set)
+      const snapshotModel = copy(model)
+      Sets.add(mutable set, operation.key)
+      model = modelAdd(model, operation.key)
+      if (findDifference(snapshot, snapshotModel) is Some(difference)) {
+        return Some(`${where}: the copy changed: ${difference}`)
+      }
+    }
+    if (findDifference(set, model) is Some(difference)) {
+      return Some(`${where}: ${difference}`)
+    }
+  }
+  return None
+}
+
+function shrinkOperations(operations: Array<Operation>): Array<Operation> uses alloc {
+  let current = copy(operations)
+  let changed = true
+  while (changed) {
+    changed = false
+    let index = 0
+    while (index < Arrays.length(current)) {
+      let candidate: Array<Operation> = []
+      for (const #[position, operation] of Arrays.entries(current)) {
+        if (position != index) {
+          Arrays.push(mutable candidate, copy(operation))
+        }
+      }
+      if (runOperations(candidate) is Some(_)) {
+        current = copy(candidate)
+        changed = true
+      } else {
+        index++
+      }
+    }
+  }
+  return current
+}
+
+function readNumber(name: string, fallback: int): int uses io, alloc {
+  if (Env.get(name) is Some(text)) {
+    if (Int.parse(text, 10) is Ok(number)) {
+      return number
+    }
+  }
+  return fallback
+}
+
+export function run(args: Array<string>): int uses io, alloc {
+  const rounds = readNumber("NARRA_MODEL_ROUNDS", 150)
+  const firstSeed = readNumber("NARRA_MODEL_SEED", 1)
+  for (const round of Ranges.upTo(rounds)) {
+    const seed = firstSeed + round
+    const operations = generateOperations(seed)
+    if (runOperations(operations) is Some(_)) {
+      const shortest = shrinkOperations(operations)
+      print(`set model mismatch, seed ${Int.toString(seed)}`)
+      print(`replay: NARRA_MODEL_SEED=${Int.toString(seed)} NARRA_MODEL_ROUNDS=1`)
+      print(describeOperations(shortest))
+      print(Options.withDefault(runOperations(shortest), ""))
+      return 1
+    }
+  }
+  print(`set model ok, ${Int.toString(rounds)} lists`)
+  return 0
+}

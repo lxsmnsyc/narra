@@ -1,0 +1,299 @@
+// Model-based test of Map. Random operation lists run against a Map<int, int> and against a model:
+// an array of key and value pairs searched linearly, with removal by rebuilding the array. Every
+// result and the final contents must match. A mismatch prints the seed and the shortest operation
+// list found by dropping operations.
+//
+// NARRA_MODEL_ROUNDS sets the number of lists (default 150), NARRA_MODEL_SEED the first seed.
+// NARRA_MODEL_PLANT=1 swaps Map removal for a copy with an off by one, which the test must catch.
+import * as Arrays from "std/array"
+import * as Env from "std/env"
+import * as Int from "std/int"
+import * as Maps from "std/map"
+import * as Options from "std/option"
+import * as Random from "std/random"
+import * as Ranges from "std/range"
+
+const PUT = 0
+const REMOVE = 1
+const GET = 2
+const CLEAR = 3
+const UPDATE = 4
+const COPY_THEN_PUT = 5
+const KIND_COUNT = 6
+
+struct Operation {
+  kind: int
+  key: int
+  value: int
+}
+
+function describeOperation(operation: Operation): string uses alloc {
+  const key = Int.toString(operation.key)
+  const value = Int.toString(operation.value)
+  if (operation.kind == PUT) {
+    return `put(${key}, ${value})`
+  }
+  if (operation.kind == REMOVE) {
+    return `remove(${key})`
+  }
+  if (operation.kind == GET) {
+    return `get(${key})`
+  }
+  if (operation.kind == CLEAR) {
+    return "clear()"
+  }
+  if (operation.kind == UPDATE) {
+    return `update(${key}, +${value})`
+  }
+  return `copyThenPut(${key}, ${value})`
+}
+
+function describeOperations(operations: Array<Operation>): string uses alloc {
+  let text = ""
+  for (const operation of Arrays.values(operations)) {
+    text = `${text}  ${describeOperation(operation)}\n`
+  }
+  return text
+}
+
+function generateOperations(seed: int): Array<Operation> uses alloc {
+  let random = Random.seeded(seed)
+  // The key range changes per list so that small maps see many collisions and big ones grow.
+  const keyRanges = [3, 8, 40, 300]
+  const keyRange = keyRanges[Options.withDefault(Random.nextInt(mutable random, 0, 4), 0)]
+  const count = Options.withDefault(Random.nextInt(mutable random, 1, 700), 1)
+  let operations: Array<Operation> = []
+  for (const _ of Ranges.upTo(count)) {
+    const kind = Options.withDefault(Random.nextInt(mutable random, 0, KIND_COUNT), 0)
+    const key = Options.withDefault(Random.nextInt(mutable random, 0, keyRange), 0)
+    const value = Options.withDefault(Random.nextInt(mutable random, 0, 1000), 0)
+    Arrays.push(mutable operations, Operation { kind: kind, key: key, value: value })
+  }
+  return operations
+}
+
+function findPosition(model: Array<#[int, int]>, key: int): int {
+  for (const #[index, pair] of Arrays.entries(model)) {
+    if (pair[0] == key) {
+      return index
+    }
+  }
+  return -1
+}
+
+function modelPut(model: Array<#[int, int]>, key: int, value: int): Array<#[int, int]> uses alloc {
+  let result: Array<#[int, int]> = []
+  let found = false
+  for (const pair of Arrays.values(model)) {
+    if (pair[0] == key) {
+      Arrays.push(mutable result, #[key, value])
+      found = true
+    } else {
+      Arrays.push(mutable result, pair)
+    }
+  }
+  if (!found) {
+    Arrays.push(mutable result, #[key, value])
+  }
+  return result
+}
+
+function modelRemove(model: Array<#[int, int]>, key: int): Array<#[int, int]> uses alloc {
+  let result: Array<#[int, int]> = []
+  for (const pair of Arrays.values(model)) {
+    if (pair[0] != key) {
+      Arrays.push(mutable result, pair)
+    }
+  }
+  return result
+}
+
+function removeWithOffByOne(map: Map<int, int>, key: int): Map<int, int> uses alloc {
+  // Rebuild the map without the key and also without the entry after it.
+  let rebuilt: Map<int, int> = Map {}
+  let found = false
+  let dropped = false
+  for (const pair of Arrays.values(Maps.entries(map))) {
+    if (pair[0] == key) {
+      found = true
+    } else if (found && !dropped) {
+      dropped = true
+    } else {
+      rebuilt[pair[0]] = pair[1]
+    }
+  }
+  return rebuilt
+}
+
+function describePairs(pairs: Array<#[int, int]>): string uses alloc {
+  let text = "["
+  for (const pair of Arrays.values(pairs)) {
+    text = `${text}${Int.toString(pair[0])}=${Int.toString(pair[1])} `
+  }
+  return `${text}]`
+}
+
+function findDifference(map: Map<int, int>, model: Array<#[int, int]>): Option<string> uses alloc {
+  if (Maps.size(map) != Arrays.length(model)) {
+    return Some(`size ${Int.toString(Maps.size(map))}, model ${Int.toString(Arrays.length(model))}`)
+  }
+  const entries = Maps.entries(map)
+  if (entries != model) {
+    return Some(`entries ${describePairs(entries)}, model ${describePairs(model)}`)
+  }
+  if (Maps.keys(map) != collectKeys(model)) {
+    return Some("keys differ from the model")
+  }
+  // Iteration, empty maps included: the loop must visit exactly the model's entries in order.
+  let visited = 0
+  for (const #[position, pair] of Arrays.entries(entries)) {
+    if (pair != model[position]) {
+      return Some(`entry ${Int.toString(position)} differs`)
+    }
+    visited++
+  }
+  if (visited != Arrays.length(model) || Arrays.length(entries) != Arrays.length(model)) {
+    return Some("iteration count differs")
+  }
+  // A key the model does not hold must be absent.
+  if (map[-1] is Some(_)) {
+    return Some("get(-1) found a key that was never added")
+  }
+  for (const pair of Arrays.values(model)) {
+    if (map[pair[0]] != Some(pair[1])) {
+      return Some(`get(${Int.toString(pair[0])}) differs`)
+    }
+  }
+  return None
+}
+
+function collectKeys(model: Array<#[int, int]>): Array<int> uses alloc {
+  let keys: Array<int> = []
+  for (const pair of Arrays.values(model)) {
+    Arrays.push(mutable keys, pair[0])
+  }
+  return keys
+}
+
+function addOne(value: int): int {
+  return value + 1
+}
+
+function runOperations(operations: Array<Operation>, plant: bool): Option<string> uses alloc {
+  let map: Map<int, int> = Map {}
+  let model: Array<#[int, int]> = []
+  for (const #[index, operation] of Arrays.entries(operations)) {
+    const where = `after operation ${Int.toString(index)} ${describeOperation(operation)}`
+    if (operation.kind == PUT) {
+      map[operation.key] = operation.value
+      model = modelPut(model, operation.key, operation.value)
+    } else if (operation.kind == REMOVE) {
+      const position = findPosition(model, operation.key)
+      let removed = false
+      if (plant) {
+        removed = map[operation.key] is Some(_)
+        map = removeWithOffByOne(map, operation.key)
+      } else {
+        removed = Maps.remove(mutable map, operation.key)
+      }
+      if (removed != (position >= 0)) {
+        return Some(`${where}: remove returned ${Show.show(removed)}`)
+      }
+      model = modelRemove(model, operation.key)
+    } else if (operation.kind == GET) {
+      const position = findPosition(model, operation.key)
+      let expected: Option<int> = None
+      if (position >= 0) {
+        expected = Some(model[position][1])
+      }
+      if (map[operation.key] != expected) {
+        return Some(`${where}: get differs`)
+      }
+    } else if (operation.kind == CLEAR) {
+      map = Map {}
+      model = []
+    } else if (operation.kind == UPDATE) {
+      Maps.update(mutable map, operation.key, operation.value, addOne)
+      const position = findPosition(model, operation.key)
+      if (position >= 0) {
+        model = modelPut(model, operation.key, model[position][1] + 1)
+      } else {
+        model = modelPut(model, operation.key, operation.value + 1)
+      }
+    } else {
+      // A copy must not follow later writes to the original.
+      const snapshot = copy(map)
+      const snapshotModel = copy(model)
+      map[operation.key] = operation.value
+      model = modelPut(model, operation.key, operation.value)
+      if (findDifference(snapshot, snapshotModel) is Some(difference)) {
+        return Some(`${where}: the copy changed: ${difference}`)
+      }
+    }
+    if (findDifference(map, model) is Some(difference)) {
+      return Some(`${where}: ${difference}`)
+    }
+  }
+  return None
+}
+
+function shrinkOperations(operations: Array<Operation>, plant: bool): Array<Operation> uses alloc {
+  // Drop operations one at a time while the list still fails.
+  let current = copy(operations)
+  let changed = true
+  while (changed) {
+    changed = false
+    let index = 0
+    while (index < Arrays.length(current)) {
+      let candidate: Array<Operation> = []
+      for (const #[position, operation] of Arrays.entries(current)) {
+        if (position != index) {
+          Arrays.push(mutable candidate, copy(operation))
+        }
+      }
+      if (runOperations(candidate, plant) is Some(_)) {
+        current = copy(candidate)
+        changed = true
+      } else {
+        index++
+      }
+    }
+  }
+  return current
+}
+
+function readNumber(name: string, fallback: int): int uses io, alloc {
+  if (Env.get(name) is Some(text)) {
+    if (Int.parse(text, 10) is Ok(number)) {
+      return number
+    }
+  }
+  return fallback
+}
+
+export function run(args: Array<string>): int uses io, alloc {
+  const rounds = readNumber("NARRA_MODEL_ROUNDS", 150)
+  const firstSeed = readNumber("NARRA_MODEL_SEED", 1)
+  let plant = false
+  if (Env.get("NARRA_MODEL_PLANT") is Some(setting)) {
+    plant = setting == "1"
+  }
+  for (const round of Ranges.upTo(rounds)) {
+    const seed = firstSeed + round
+    const operations = generateOperations(seed)
+    if (runOperations(operations, plant) is Some(_)) {
+      const shortest = shrinkOperations(operations, plant)
+      print(`map model mismatch, seed ${Int.toString(seed)}`)
+      let replay = `NARRA_MODEL_SEED=${Int.toString(seed)} NARRA_MODEL_ROUNDS=1`
+      if (plant) {
+        replay = `NARRA_MODEL_PLANT=1 ${replay}`
+      }
+      print(`replay: ${replay}`)
+      print(describeOperations(shortest))
+      print(Options.withDefault(runOperations(shortest, plant), ""))
+      return 1
+    }
+  }
+  print(`map model ok, ${Int.toString(rounds)} lists`)
+  return 0
+}

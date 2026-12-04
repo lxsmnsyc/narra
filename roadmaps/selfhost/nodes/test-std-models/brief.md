@@ -1,7 +1,7 @@
 ---
 id: test-std-models
 title: "Model-based tests for std collections"
-status: todo
+status: done
 priority: should
 type: test
 story: batch-28

@@ -1,0 +1,546 @@
+// The fmt-comments suite: a sample gets one comment in a token gap, and the
+// result must pass the fmt-stable checks (a fixed point, the tokens, the
+// comment texts and order, the tree). The node a comment is attached to is
+// not compared, because a comment moved to a line of its own attaches to
+// another node. The gaps are the starts of the tokens in `narrac <file>`; the
+// comments are `/* c */` and `// c` plus a line end. A line comment that
+// changes the tree (it ends a statement) is skipped. The samples are those of
+// testdata/fmt and a seeded pick of the other testdata files; of each, a seeded
+// pick of gaps is tried. NARRA_FMT_COMMENTS_SEED sets the base seed and
+// NARRA_FMT_COMMENTS_GAPS the gaps per file. The `known-failures` case checks
+// every entry of KNOWN_FAILURES directly.
+import { filledArray, splitString, substring } from "testrunner/textops"
+import * as Arrays from "std/array"
+import * as Env from "std/env"
+import * as Int from "std/int"
+import * as Path from "std/path"
+import * as Random from "std/random"
+import * as Ranges from "std/range"
+import * as Str from "std/string"
+import * as Common from "testrunner/context"
+import { Context, TestCase } from "testrunner/context"
+import * as Files from "testrunner/files"
+import * as FmtStable from "testrunner/fmtstable"
+import * as Scratch from "testrunner/scratch"
+
+const SEED_VARIABLE = "NARRA_FMT_COMMENTS_SEED"
+const GAPS_VARIABLE = "NARRA_FMT_COMMENTS_GAPS"
+const DEFAULT_SEED = 20261203
+const SAMPLE_STRIDE = 96
+const MAX_BYTES = 3000
+const DEFAULT_COMMENT_SAMPLE_GAPS = 7
+const DEFAULT_OTHER_GAPS = 4
+const MAX_FAILURES = 1000
+
+struct KnownFailure {
+  key: string
+  kind: string
+  group: string
+}
+
+// Gaps where fmt is known to fail. The key is `sample line:column style`, the
+// kind is the first line of the failure message, the group names the root cause.
+const KNOWN_FAILURES: Array<KnownFailure> = [
+  KnownFailure {
+    key: "testdata/errors/or_pattern_is.nra 9:39 line",
+    kind: "formatting twice differs",
+    group: "G6",
+  },
+  KnownFailure {
+    key: "testdata/fmt/stmt_for_mutable.nra 5:59 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/errors/shared_write_scope_end_copy_replaced.nra 21:51 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/errors/shared_write_scope_end_copy_replaced.nra 25:37 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/comment_label.nra 9:56 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/expr_hug_w40.nra 8:34 block",
+    kind: "formatting twice differs",
+    group: "G7",
+  },
+  KnownFailure {
+    key: "testdata/errors/generator_bound_struct.nra 26:31 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/comment_bracket_index.nra 10:14 block",
+    kind: "formatting twice differs",
+    group: "G7",
+  },
+  KnownFailure {
+    key: "testdata/fmt/comment_uses_line.nra 2:5 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/errors/slot_shared_shared_update.nra 5:39 block",
+    kind: "tokens differs",
+    group: "G7",
+  },
+  KnownFailure {
+    key: "testdata/fmt/comment_list_last_generator.nra 4:19 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/generator_bound_nested.nra 8:35 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/decl_functions.nra 3:136 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/stmt_for_await.nra 15:41 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/unused_names.nra 15:36 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/comment_operand_operator.nra 3:57 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/comment_extern_from.nra 3:30 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/comment_operator_trail.nra 3:57 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/stmt_for_mutable.nra 5:60 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/comment_label.nra 9:53 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/stmt_generators.nra 11:66 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/comment_empty_map.nra 2:30 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/generic_field_defaults_shape.nra 18:57 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/uses_list_comments.nra 13:51 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/stmt_for_await.nra 1:57 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+  KnownFailure {
+    key: "testdata/fmt/type_basic_w40_none.nra 3:31 block",
+    kind: "tokens differs",
+    group: "G7",
+  },
+  KnownFailure {
+    key: "testdata/fmt/stmt_for_await.nra 11:28 line",
+    kind: "formatting twice differs",
+    group: "G3",
+  },
+]
+
+struct Gap {
+  line: int
+  column: int
+  offset: int
+}
+
+struct GapOutcome {
+  skipped: bool
+  message: string
+  near: string
+}
+
+export function collectCases(context: Context): Array<TestCase> uses io, alloc {
+  const seed = readSeed()
+  let cases: Array<TestCase> = []
+  for (const path of Arrays.values(Files.listPaths(`${context.testdata}/fmt`, ".nra"))) {
+    Arrays.push(mutable cases, makeCase(context, path, "file"))
+  }
+  for (const path of Arrays.values(Files.findSources(context.testdata))) {
+    const relative = Files.relativePath(context.repository, path)
+    if (!Str.contains(path, "/fmt/") && isSampled(seed, relative)) {
+      Arrays.push(mutable cases, makeCase(context, path, "file"))
+    }
+  }
+  Arrays.push(mutable cases, TestCase {
+    suite: "fmt-comments",
+    name: "known-failures",
+    path: context.testdata,
+    variant: "known",
+  })
+  return cases
+}
+
+function makeCase(context: Context, path: string, variant: string): TestCase uses alloc {
+  return TestCase {
+    suite: "fmt-comments",
+    name: Files.relativePath(context.repository, path),
+    path: path,
+    variant: variant,
+  }
+}
+
+function readSetting(name: string): Option<int> uses io, alloc {
+  const value = Env.get(name)
+  if (value is Some(text)) {
+    const parsed = Int.parse(Str.trim(text), 10)
+    if (parsed is Ok(number)) {
+      return Some(number)
+    }
+  }
+  return None
+}
+
+function readSeed(): int uses io, alloc {
+  if (readSetting(SEED_VARIABLE) is Some(seed)) {
+    return seed
+  }
+  return DEFAULT_SEED
+}
+
+function isSampled(seed: int, relative: string): bool {
+  let random = Random.seeded(seed + hashText(relative))
+  if (Random.nextInt(mutable random, 0, SAMPLE_STRIDE) is Some(pick)) {
+    return pick == 0
+  }
+  return false
+}
+
+function countGaps(relative: string): int uses io, alloc {
+  if (readSetting(GAPS_VARIABLE) is Some(count)) {
+    return count
+  }
+  if (Str.contains(relative, "/fmt/comment_")) {
+    return DEFAULT_COMMENT_SAMPLE_GAPS
+  }
+  return DEFAULT_OTHER_GAPS
+}
+
+export function runCase(context: Context, testCase: TestCase): Result<bool, string> uses io, alloc {
+  const made = Scratch.makeScratch()
+  if (made is Err(message)) {
+    return Err(message)
+  }
+  const scratch = made.value
+  let outcome: Result<bool, string> = Ok(true)
+  if (testCase.variant == "known") {
+    outcome = checkKnownFailures(context, scratch)
+  } else {
+    outcome = checkSample(context, scratch, testCase.path)
+  }
+  Scratch.removeScratch(scratch)
+  return outcome
+}
+
+function checkSample(
+  context: Context,
+  scratch: Scratch.Scratch,
+  path: string,
+): Result<bool, string> uses io, alloc {
+  const read = Scratch.readFile(path)
+  if (read is Err(message)) {
+    return Err(message)
+  }
+  const source = read.value
+  if (Str.length(source) > MAX_BYTES || !isPlain(source)) {
+    return Ok(true)
+  }
+  return checkVariants(context, scratch, path, source)
+}
+
+function isPlain(source: string): bool {
+  for (const index of Ranges.between(0, Str.length(source))) {
+    if (Str.byteAt(source, index) > 127) {
+      return false
+    }
+  }
+  return true
+}
+
+function isKnownFailure(key: string): bool {
+  for (const known of Arrays.values(KNOWN_FAILURES)) {
+    if (known.key == key) {
+      return true
+    }
+  }
+  return false
+}
+
+function hashText(text: string): int {
+  let hash = 0
+  for (const index of Ranges.between(0, Str.length(text))) {
+    hash = (hash * 31 + Str.byteAt(text, index)) % 1000003
+  }
+  return hash
+}
+
+function pickGaps(seed: int, relative: string, total: int, limit: int): Array<bool> uses alloc {
+  if (limit < 0 || total <= limit) {
+    return filledArray(true, total)
+  }
+  let order: Array<int> = []
+  for (const index of Ranges.between(0, total)) {
+    Arrays.push(mutable order, index)
+  }
+  let random = Random.seeded(seed + hashText(relative))
+  Random.shuffle(mutable random, mutable order)
+  let chosen = filledArray(false, total)
+  for (const rank of Ranges.between(0, limit)) {
+    chosen[order[rank]] = true
+  }
+  return chosen
+}
+
+function readKind(message: string): string uses alloc {
+  return splitString(message, "\n")[0]
+}
+
+function checkGap(
+  context: Context,
+  scratch: Scratch.Scratch,
+  source: string,
+  originalTree: string,
+  gap: Gap,
+  style: string,
+): Result<GapOutcome, string> uses io, alloc {
+  let comment = "/* c */"
+  if (style == "line") {
+    comment = "// c\n"
+  }
+  const variant = `${substring(source, 0, gap.offset)}${comment}${Str.sliceFrom(source, gap.offset)}`
+  const variantPath = Path.join(scratch.work, "variant.nra")
+  const wrote = Scratch.writeFile(variantPath, variant)
+  if (wrote is Err(message)) {
+    return Err(message)
+  }
+  if (style == "line") {
+    // A line comment that moves a statement end is another program.
+    const parsed = Common.runNarrac(context, ["parse", variantPath])
+    if (parsed.code != 0 || FmtStable.stripPositions(parsed.output) != originalTree) {
+      return Ok(GapOutcome { skipped: true, message: "", near: "" })
+    }
+  }
+  const checked = FmtStable.checkFormatted(context, scratch, variantPath, "", false)
+  if (checked is Err(message)) {
+    const near = showNear(variant, gap.offset, Str.length(comment))
+    return Ok(GapOutcome { skipped: false, message: message, near: near })
+  }
+  return Ok(GapOutcome { skipped: false, message: "", near: "" })
+}
+
+function checkVariants(
+  context: Context,
+  scratch: Scratch.Scratch,
+  path: string,
+  source: string,
+): Result<bool, string> uses io, alloc {
+  // A sample that does not lex or parse has no gaps to try.
+  const original = Common.runNarrac(context, ["parse", path])
+  const tokens = Common.runNarrac(context, [path])
+  if (original.code != 0 || tokens.code != 0) {
+    return Ok(true)
+  }
+  const originalTree = FmtStable.stripPositions(original.output)
+  const gaps = listGaps(source, tokens.output)
+  const relative = Files.relativePath(context.repository, path)
+  const seed = readSeed()
+  const limit = countGaps(relative)
+  const chosen = pickGaps(seed, relative, Arrays.length(gaps), limit)
+  let failures: Array<string> = []
+  for (const entry of Arrays.entries(gaps)) {
+    const #[index, gap] = entry
+    if (!chosen[index]) {
+      continue
+    }
+    for (const style of Arrays.values(["block", "line"])) {
+      if (Arrays.length(failures) >= MAX_FAILURES) {
+        break
+      }
+      const key = `${relative} ${Int.toString(gap.line)}:${Int.toString(gap.column)} ${style}`
+      if (isKnownFailure(key)) {
+        continue
+      }
+      const checked = checkGap(context, scratch, source, originalTree, gap, style)
+      if (checked is Err(message)) {
+        return Err(message)
+      }
+      const outcome = checked.value
+      if (!outcome.skipped && outcome.message != "") {
+        Arrays.push(
+          mutable failures,
+          `${key} ${readKind(outcome.message)}, input:\n${outcome.near}\n${outcome.message}\nreplay: ${replayLine(seed, limit, relative)}`,
+        )
+      }
+    }
+  }
+  if (Arrays.length(failures) == 0) {
+    return Ok(true)
+  }
+  let report = Str.builder()
+  for (const failure of Arrays.values(failures)) {
+    Str.append(mutable report, failure)
+    Str.append(mutable report, "\n")
+  }
+  return Err(Str.build(report))
+}
+
+function replayLine(seed: int, limit: int, relative: string): string uses alloc {
+  return `${SEED_VARIABLE}=${Int.toString(seed)} ${GAPS_VARIABLE}=${Int.toString(limit)} NARRAC=out/narrac sh scripts/test.sh --suite fmt-comments --filter ${relative}`
+}
+
+function checkKnownFailures(
+  context: Context,
+  scratch: Scratch.Scratch,
+): Result<bool, string> uses io, alloc {
+  let failures: Array<string> = []
+  for (const known of Arrays.values(KNOWN_FAILURES)) {
+    const fields = splitString(known.key, " ")
+    const position = splitString(fields[1], ":")
+    const path = Path.join(context.repository, fields[0])
+    const read = Scratch.readFile(path)
+    if (read is Err(_)) {
+      Arrays.push(mutable failures, `${known.key} [${known.group}] names a missing file`)
+      continue
+    }
+    const source = read.value
+    const original = Common.runNarrac(context, ["parse", path])
+    const tokens = Common.runNarrac(context, [path])
+    if (original.code != 0 || tokens.code != 0) {
+      Arrays.push(
+        mutable failures,
+        `${known.key} [${known.group}] names a file that does not parse`,
+      )
+      continue
+    }
+    const originalTree = FmtStable.stripPositions(original.output)
+    let found: Option<Gap> = None
+    for (const gap of Arrays.values(listGaps(source, tokens.output))) {
+      if (Int.toString(gap.line) == position[0] && Int.toString(gap.column) == position[1]) {
+        found = Some(gap)
+      }
+    }
+    if (found is None) {
+      Arrays.push(mutable failures, `${known.key} [${known.group}] names a gap that does not exist`)
+      continue
+    }
+    const checked = checkGap(context, scratch, source, originalTree, found.value, fields[2])
+    if (checked is Err(message)) {
+      return Err(message)
+    }
+    const outcome = checked.value
+    if (outcome.skipped) {
+      Arrays.push(mutable failures, `${known.key} [${known.group}] is skipped now: remove it`)
+    } else if (outcome.message == "") {
+      Arrays.push(
+        mutable failures,
+        `${known.key} [${known.group}] now passes: remove it from KNOWN_FAILURES`,
+      )
+    } else if (readKind(outcome.message) != known.kind) {
+      Arrays.push(
+        mutable failures,
+        `${known.key} [${known.group}] fails with kind "${readKind(outcome.message)}", not "${known.kind}"\n${outcome.near}`,
+      )
+    }
+  }
+  if (Arrays.length(failures) == 0) {
+    return Ok(true)
+  }
+  return Err(Str.join(failures, "\n"))
+}
+
+function showNear(variant: string, offset: int, length: int): string uses alloc {
+  let start = offset
+  while (start > 0 && Str.byteAt(variant, start - 1) != 10) {
+    start--
+  }
+  let end = offset + length
+  while (end < Str.length(variant) && Str.byteAt(variant, end) != 10) {
+    end++
+  }
+  return substring(variant, start, end)
+}
+
+function listGaps(source: string, dump: string): Array<Gap> uses alloc {
+  // lineStarts[line - 1] is the byte offset where the line starts.
+  let lineStarts = [0]
+  for (const index of Ranges.between(0, Str.length(source))) {
+    if (Str.byteAt(source, index) == 10) {
+      Arrays.push(mutable lineStarts, index + 1)
+    }
+  }
+  let gaps: Array<Gap> = []
+  for (const row of Arrays.values(splitString(dump, "\n"))) {
+    const fields = splitString(row, " ")
+    if (Arrays.length(fields) < 2 || fields[1] == "eof") {
+      continue
+    }
+    const position = splitString(fields[0], ":")
+    if (Arrays.length(position) != 2) {
+      continue
+    }
+    const line = Int.parse(position[0], 10)
+    const column = Int.parse(position[1], 10)
+    if (line is Err(_)) {
+      continue
+    }
+    if (column is Err(_)) {
+      continue
+    }
+    const lineNumber = line.value
+    const columnNumber = column.value
+    if (lineNumber < 1 || lineNumber > Arrays.length(lineStarts) || columnNumber < 1) {
+      continue
+    }
+    const offset = lineStarts[lineNumber - 1] + columnNumber - 1
+    if (offset > Str.length(source)) {
+      continue
+    }
+    // A line end after a comment of the sample has no gap of its own.
+    const before = substring(source, lineStarts[lineNumber - 1], offset)
+    if (fields[1] == "newline" && Str.contains(before, "//")) {
+      continue
+    }
+    Arrays.push(mutable gaps, Gap { line: lineNumber, column: columnNumber, offset: offset })
+  }
+  return gaps
+}

@@ -16,6 +16,7 @@ Script: `python3 <skill>/scripts/plan.py <root> context <id>` lists the files to
 Project rules:
 
 - Run `sh scripts/test.sh` before finishing (1 to 3 minutes; it builds narrac from `seed/narrac.c` with `cc` only). Every sample program must stay clean under AddressSanitizer and the leak check. While working, run only the suites you touch: `NARRAC=<built narrac> sh scripts/test.sh --suite <suite>`. Read the case total on the final line (`PASS, N cases`), not a shard line; a shard with no case of the suite prints `0 passed`.
+- A node that changes how the checker or emitter analyses code, or gains speed by skipping work, must run `sh scripts/differential.sh <base-ref>` (base: the batch branch before the node) and record in its outcome that it reported no difference, or list each difference as intended. It compares `narrac check` of the base and the working tree on 5000 generated programs and every `testdata` file, and `narrac emit` for the inputs that check clean (about one generated program in seven, and most testdata files). `narrac run` output is compared only with `DIFFERENTIAL_RUN=1`, on testdata files with `export function run`. It is not part of `test.sh`; name it in the node's `verify`.
 - Format edited `.nra` files with `narrac fmt` (see `selfhost/CLAUDE.md`); the `sources` suite checks it.
 - Seed rule: `selfhost/src` may use only features the committed seed compiles. Do not regenerate the seed unless your brief says so; the orchestrator does it once per batch.
 - Follow `SPEC.md`. Record any difference in `compiler/README.md`.

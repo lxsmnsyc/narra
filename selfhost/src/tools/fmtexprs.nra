@@ -35,12 +35,13 @@ import {
   Pattern,
   isTaggedArguments,
 } from "narrac/syntax/ast"
-import { getPosKey, getIdKey, getExprId, getPatternId } from "narrac/syntax/trivia"
+import { Placement, getPosKey, getIdKey, getExprId, getPatternId } from "narrac/syntax/trivia"
 import * as Sets from "std/set"
 import {
   Printer,
   withComments,
   printDangling,
+  moveDanglingToEdges,
   printBracketed,
   hoistTrailingComments,
   hasTrailingLineCommentBefore,
@@ -453,17 +454,26 @@ function printCall(
   if (isTaggedArguments(arguments)) {
     return printTaggedTemplate(printer, callId, callee, arguments[0].pos)
   }
-  // Comments inside the parentheses of an empty argument list stay there.
+  // Comments inside the parentheses stay there: in an empty list they dangle, else they lead the
+  // first argument.
   if (Arrays.length(arguments) == 0) {
     const adopted = adoptTrailingComments(
       printer,
       getIdKey(getExprId(callee)),
       getIdKey(callId),
       getOffset(printer.source, openPos),
+      Placement.Dangling,
     )
     return printCallParts(adopted, callId, openPos, callee, typeArguments, arguments)
   }
-  return printCallParts(printer, callId, openPos, callee, typeArguments, arguments)
+  const adopted = adoptTrailingComments(
+    printer,
+    getIdKey(getExprId(callee)),
+    getIdKey(getExprId(arguments[0].value)),
+    getOffset(printer.source, openPos),
+    Placement.Leading,
+  )
+  return printCallParts(adopted, callId, openPos, callee, typeArguments, arguments)
 }
 
 function printCallParts(
@@ -922,7 +932,13 @@ function printIfValue(printer: Printer, block: Block): Document from printer use
       Arrays.push(mutable parts, printBracketed("(", printExpression(printer, condition), ")"))
       Arrays.push(mutable parts, createText(" "))
       Arrays.push(mutable parts, printBranch(printer, getReturnedValue(thenBlock)))
-      Arrays.push(mutable parts, createText(" else "))
+      // A line comment after the block ends its line: `else` starts the next one.
+      if (hasTrailingLineCommentBefore(printer, getPosKey("b", thenBlock.pos), 2147483647)) {
+        Arrays.push(mutable parts, Document.HardLine)
+        Arrays.push(mutable parts, createText("else "))
+      } else {
+        Arrays.push(mutable parts, createText(" else "))
+      }
       const elseValue = getReturnedValue(elseBlock)
       let continues = false
       if (elseValue is Expr.BlockExpr(_, _, elseInner)) {
@@ -1243,8 +1259,21 @@ function printArrow(
 // ---- Patterns
 
 export function printPattern(printer: Printer, pattern: Pattern): Document from printer uses alloc {
-  const id = getPatternId(pattern)
-  return withComments(printer, getIdKey(id), printPatternBody(printer, pattern))
+  const key = getIdKey(getPatternId(pattern))
+  // A comment inside a pattern that has no parts of its own goes to its edges.
+  if (isLeafPattern(pattern) && hasDangling(printer, key)) {
+    const edged = moveDanglingToEdges(printer, key)
+    return withComments(edged, key, printPatternBody(edged, pattern))
+  }
+  return withComments(printer, key, printPatternBody(printer, pattern))
+}
+
+function isLeafPattern(pattern: Pattern): bool {
+  return match (pattern) {
+    Pattern.PatWildcard(_, _) | Pattern.PatName(_, _, _) => true
+    Pattern.PatCtor(_, _, _, _, _, bare) => bare
+    _ => false
+  }
 }
 
 function printPatternList(
@@ -1418,10 +1447,13 @@ function printFunctionType(printer: Printer, type: TypeExpr): Document uses allo
       Arrays.push(mutable items, argument)
     }
   }
-  let parts: Array<Document> = [
-    printList(printer, "(", ")", items, [], false, true),
-    createText(" => "),
-  ]
+  let parameters = printList(printer, "(", ")", items, [], false, true)
+  // A comment in an empty parameter list is dangling on the type.
+  const anchor = getPosKey("t", type.pos)
+  if (Arrays.length(type.arguments) == 0 && hasDangling(printer, anchor)) {
+    parameters = printBracketed("(", printDangling(printer, anchor), ")")
+  }
+  let parts: Array<Document> = [parameters, createText(" => ")]
   if (type.result is Some(resultType)) {
     Arrays.push(mutable parts, printType(printer, resultType.value))
   }

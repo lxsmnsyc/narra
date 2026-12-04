@@ -41,6 +41,7 @@ import {
   TypeExpr,
   Param,
   FuncDecl,
+  TestDecl,
   ExternBlock,
   Attribute,
   ConstDecl,
@@ -70,6 +71,7 @@ import {
   moveLineCommentsToTrailing,
   printDangling,
   printDanglingBeside,
+  hasLineCommentBeforeLast,
   trailingComma,
   printUses,
   getOffset,
@@ -86,6 +88,8 @@ import {
   getCommentStartBefore,
   getLeadingBefore,
   removeComments,
+  takeHeaderComments,
+  moveEmptyParenthesesComments,
 } from "narrac/tools/fmtprinter"
 import * as Sets from "std/set"
 import { Set } from "std/set"
@@ -580,7 +584,7 @@ function printExternBlock(
   }
   let lines: Array<Doc> = []
   for (const attribute of Arrays.values(block.attributes)) {
-    Arrays.push(mutable lines, printAttribute(printer, attribute))
+    Arrays.push(mutable lines, printAttribute(printer, attribute, true))
   }
   return Docs.concat([
     Docs.concat(lines),
@@ -612,9 +616,18 @@ function hasBlockAttribute(block: ExternBlock, attribute: Attribute): bool {
 function printImport(printer: Printer, importDecl: ImportDecl): Doc uses alloc {
   const path = quoteString(importDecl.path)
   if (importDecl.alias != "") {
+    const aliasKey = getPosKey("i", importDecl.pos)
+    // A line comment cannot share its line with a comment that follows it, so they all go above.
+    if (hasLineCommentBeforeLast(printer, aliasKey)) {
+      return Docs.concat([
+        printDangling(printer, aliasKey),
+        Doc.HardLine,
+        text(`import * as ${importDecl.alias} from ${path}`),
+      ])
+    }
     return Docs.concat([
       text(`import * as ${importDecl.alias}`),
-      printDanglingBeside(printer, getPosKey("i", importDecl.pos)),
+      printDanglingBeside(printer, aliasKey),
       text(` from ${path}`),
     ])
   }
@@ -660,32 +673,58 @@ function printDeclaration(printer: Printer, declaration: Decl): Doc from printer
   return match (declaration) {
     Decl.Func(inner) => Docs.concat([
       printAttributes(printer, inner),
-      printFunction(printer, inner),
+      printFunctionWithHeader(printer, inner),
     ])
     Decl.Const(inner) => printConst(printer, inner)
     Decl.Struct(inner) => printStruct(printer, inner)
     Decl.Enum(inner) => printEnum(printer, inner)
     Decl.Distinct(inner) => printDistinct(printer, inner)
     Decl.Alias(inner) => printAlias(printer, inner)
-    Decl.Test(inner) => Docs.concat([
-      text(`test ${quoteString(inner.name)} `),
-      printBlock(printer, inner.body),
-    ])
+    Decl.Test(inner) => printTest(printer, inner)
     Decl.Trait(inner) => printTrait(printer, inner)
     Decl.Impl(inner) => printImpl(printer, inner)
   }
+}
+
+function printTest(printer: Printer, declaration: TestDecl): Doc from printer uses alloc {
+  const header = takeHeaderComments(printer, declaration.pos, ["test"])
+  return Docs.concat([
+    header.document,
+    text(`test ${quoteString(declaration.name)} `),
+    printBlock(header.printer, declaration.body),
+  ])
+}
+
+function printFunctionWithHeader(
+  printer: Printer,
+  declaration: FuncDecl,
+): Doc from printer uses alloc {
+  const header = takeHeaderComments(printer, declaration.pos, ["export", "async", "function"])
+  let inner = header.printer
+  if (Arrays.length(declaration.parameters) == 0) {
+    inner = moveEmptyParenthesesComments(
+      header.printer,
+      header.nameOffset,
+      getPosKey("d", declaration.pos),
+    )
+  }
+  return Docs.concat([header.document, printFunction(inner, declaration)])
 }
 
 function printAttributes(printer: Printer, declaration: FuncDecl): Doc uses alloc {
   // Each attribute takes a line of its own above the function.
   let lines: Array<Doc> = []
   for (const attribute of Arrays.values(declaration.attributes)) {
-    Arrays.push(mutable lines, printAttribute(printer, attribute))
+    Arrays.push(mutable lines, printAttribute(printer, attribute, false))
   }
   return Docs.concat(lines)
 }
 
-function printAttribute(printer: Printer, attribute: Attribute): Doc uses alloc {
+function printAttribute(
+  printer: Printer,
+  attribute: Attribute,
+  keepTrailing: bool,
+): Doc uses alloc {
   let written = `@${attribute.name}`
   if (attribute.hasParentheses) {
     let names: Array<string> = []
@@ -698,9 +737,13 @@ function printAttribute(printer: Printer, attribute: Attribute): Doc uses alloc 
     }
     written = `${written}(${Str.join(names, ", ")})`
   }
-  let parts: Array<Doc> = [text(written)]
-  // Its comments follow it: the first stays on its line unless it was written on a line of its own.
   const anchor = getPosKey("@", attribute.pos)
+  let parts: Array<Doc> = [text(written)]
+  // The attribute of an extern block keeps a comment that trails it, as the block has no other place for it.
+  if (keepTrailing) {
+    parts = [withComments(printer, anchor, text(written))]
+  }
+  // Its comments follow it: the first stays on its line unless it was written on a line of its own.
   if (hasDangling(printer, anchor)) {
     if (isFirstDanglingOnOwnLine(printer, anchor)) {
       Arrays.push(mutable parts, Doc.HardLine)
@@ -1039,7 +1082,10 @@ function printMembers(
   for (const member of Arrays.values(functions)) {
     const key = getPosKey("d", member.pos)
     Arrays.push(mutable keys, key)
-    const printed = Docs.concat([printAttributes(printer, member), printFunction(printer, member)])
+    const printed = Docs.concat([
+      printAttributes(printer, member),
+      printFunctionWithHeader(printer, member),
+    ])
     Arrays.push(mutable documents, withComments(printer, key, printed))
   }
   return printBraces(printer, anchor, keys, documents)
@@ -1579,14 +1625,18 @@ function isTernaryReturn(printer: Printer, statement: Stmt): bool {
 }
 
 function printTernaryChain(printer: Printer, statement: Stmt): Doc from printer uses alloc {
-  if (statement is Stmt.IfStmt(_, condition, thenBlock, Some(Stmt.BlockStmt(elseBlock)))) {
-    return Docs.concat([
-      printer.printExpression(printer, condition),
-      text(" ? "),
-      printTernaryBranch(printer, thenBlock),
-      text(" : "),
-      printTernaryBranch(printer, elseBlock),
-    ])
+  if (statement is Stmt.IfStmt(pos, condition, thenBlock, Some(Stmt.BlockStmt(elseBlock)))) {
+    return withComments(
+      printer,
+      getPosKey("w", pos),
+      Docs.concat([
+        printer.printExpression(printer, condition),
+        text(" ? "),
+        printTernaryBranch(printer, thenBlock),
+        text(" : "),
+        printTernaryBranch(printer, elseBlock),
+      ]),
+    )
   }
   return empty()
 }

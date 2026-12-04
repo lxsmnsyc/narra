@@ -62,6 +62,17 @@ Set `NARRA_CHECK_LEAKS=1` when running a program to report allocations that are 
 - The `fmt` and `fmt-stable` suites of the test runner run the goldens in `testdata/fmt/` and, for every `.nra` file under `testdata/` and `selfhost/src`, check that formatting twice gives the same text and that the tokens, the comment texts and the syntax tree are unchanged.
 - The `sources` suite runs `narrac fmt --check` over `selfhost/src`, `selfhost/tests` and every sample under `testdata/` except `testdata/fmt/`, `lex`, `parse` and `habits`, whose inputs are unformatted or invalid on purpose, and the layout samples, which test a layout the formatter would change. A sample that does not parse is skipped only if its path contains `error` or `/diagnostics/`. `bench/` and `std/` are not checked. After editing Narra source, run `narrac fmt` on it. A sample whose `// error:` line or dump golden holds positions must be updated after formatting.
 
+- `narrac fmt` moves a comment written after `function`, `export` or `test`, or a block comment in a declaration header, to a line above the declaration.
+- 27 comment positions are known fmt failures, listed in `selfhost/tests/src/fmtcomments.nra`.
+- The `fmt-comments` suite puts one comment in a token gap of a sample and runs the `fmt-stable` checks on the result. `NARRA_FMT_COMMENTS_SEED` sets the base seed and `NARRA_FMT_COMMENTS_GAPS` the gaps per file.
+
+## Generated and differential tests
+
+- The `nopanic` suite runs `narrac check` on generated programs of declarations. Exit code 0, or 1 with diagnostics, passes; a panic, a crash or a hang fails, and the program is shrunk and printed with its seed. `NARRA_NOPANIC_ROUNDS` (default 80) sets the number of programs and `NARRA_NOPANIC_SEED` (default 1) the first seed.
+- The `fix-oracle` suite applies every fix that `check --json` offers on each sample with diagnostics. The file must parse and the diagnostic must occur fewer times, with no other diagnostic more often. Fixes that break this are listed in `KNOWN_FAILURES` of `selfhost/tests/src/fixoracle.nra`. It has no env vars.
+- The std model tests (`std/tests/models/{map,set,array,string}.nra`, run by the `std-tests` suite) run random operation lists against a std type and a simple model. `NARRA_MODEL_ROUNDS` (default 150) sets the lists per type, `NARRA_MODEL_SEED` (default 1) the first seed, and `NARRA_MODEL_PLANT=1` plants a bug in `map.nra` to prove the harness finds it.
+- `sh scripts/differential.sh <base-ref> [rounds]` compares `check` and `emit` of the compiler at a git ref with the working tree, on generated programs and every `.nra` file under `testdata/`. It is not part of `test.sh`. Env vars: `JOBS`, `SEED`, `OLD_NARRAC`, `NEW_NARRAC`, `DIFFERENTIAL_RUN` and `DIFFERENTIAL_SAMPLES`.
+
 ## Queries
 
 `narrac query` (the self-hosted compiler, `selfhost/src/tools/query.nra`) answers the questions of `SPEC.md` section 14 about a package. The command line and the `--json` shapes are the frozen contract `roadmaps/selfhost/contracts/query-output.md`.

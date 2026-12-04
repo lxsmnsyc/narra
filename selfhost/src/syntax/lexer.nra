@@ -9,7 +9,13 @@ import * as Str from "std/string"
 import * as Arrays from "std/array"
 import * as Ranges from "std/range"
 import { Pos } from "narrac/syntax/ast"
-import { Fix, buildQuoteFix, buildRemoveSemicolonFix } from "narrac/driver/fixes"
+import {
+  Fix,
+  buildQuoteFix,
+  buildRemoveSemicolonFix,
+  buildSemicolonToCommaFix,
+  buildSemicolonToLineBreakFix,
+} from "narrac/driver/fixes"
 import { Comment, CommentKind } from "narrac/syntax/trivia"
 
 // The kinds carry a Tok prefix, as in Go, so they do not clash with the
@@ -291,6 +297,7 @@ const LOWER_X = 120
 const LOWER_Z = 122
 const OPEN_BRACE = 123
 const CLOSE_BRACE = 125
+const COLON = 58
 
 function createLexer(source: string, keepComments: bool): Lexer {
   return Lexer {
@@ -619,7 +626,7 @@ function lexPunctuation(mutable lexer: Lexer, line: int, column: int): Option<Le
             line,
             column,
             "E0003",
-            buildRemoveSemicolonFix(Pos { line, column }),
+            buildStatementSemicolonFix(lexer, Pos { line, column }),
             "semicolons are not used; end the statement with a line break",
           )
         }
@@ -651,6 +658,107 @@ function lexPunctuation(mutable lexer: Lexer, line: int, column: int): Option<Le
   }
   const unexpected = Str.charAt(lexer.source, lexer.index)
   return errorAt(line, column, "E0004", `unexpected character ${quoteChar(unexpected)}`)
+}
+
+function buildStatementSemicolonFix(lexer: Lexer, pos: Pos): Array<Fix> from pos uses alloc {
+  // Count the blanks after the semicolon.
+  let offset = 0
+  while (peek(lexer, offset) == SPACE || peek(lexer, offset) == TAB) {
+    offset++
+  }
+  // Skip block comments and the blanks after them: the code behind decides.
+  let cursor = offset
+  while (peek(lexer, cursor) == SLASH && peek(lexer, cursor + 1) == STAR) {
+    let close = cursor + 2
+    while (
+      peek(lexer, close) != 0 && !(peek(lexer, close) == STAR && peek(lexer, close + 1) == SLASH)
+    ) {
+      close++
+    }
+    if (peek(lexer, close) == 0) {
+      return buildRemoveSemicolonFix(pos)
+    }
+    cursor = close + 2
+    while (peek(lexer, cursor) == SPACE || peek(lexer, cursor) == TAB) {
+      cursor++
+    }
+  }
+  const next = peek(lexer, cursor)
+  // Nothing more on the line, a line comment or a closing brace: the semicolon is only removed.
+  if (
+    next == 0 || next == NEWLINE || next == CARRIAGE_RETURN || next == SLASH || next == CLOSE_BRACE
+  ) {
+    return buildRemoveSemicolonFix(pos)
+  }
+  // A name and a colon follow.
+  let end = cursor
+  while (isLetter(peek(lexer, end)) || isDigit(peek(lexer, end))) {
+    end++
+  }
+  const nameEnd = end
+  while (peek(lexer, end) == SPACE || peek(lexer, end) == TAB) {
+    end++
+  }
+  if (nameEnd > cursor && peek(lexer, end) == COLON && peek(lexer, end + 1) != COLON) {
+    // A label before a loop starts a statement: it moves to its own line.
+    let wordStart = end + 1
+    while (peek(lexer, wordStart) == SPACE || peek(lexer, wordStart) == TAB) {
+      wordStart++
+    }
+    let wordEnd = wordStart
+    while (isLetter(peek(lexer, wordEnd)) || isDigit(peek(lexer, wordEnd))) {
+      wordEnd++
+    }
+    if (!isLoopKeyword(lexer, wordStart, wordEnd)) {
+      // Otherwise the semicolon sits between struct literal fields.
+      return buildSemicolonToCommaFix(pos)
+    }
+  }
+  // Other code follows on the same line: it moves to its own line.
+  return buildSemicolonToLineBreakFix(pos, offset, readLineIndent(lexer))
+}
+
+function isLoopKeyword(lexer: Lexer, start: int, end: int): bool {
+  const length = end - start
+  if (length == 3) {
+    return hasWordAt(lexer, start, "for")
+  }
+  if (length == 5) {
+    return hasWordAt(lexer, start, "while")
+  }
+  return false
+}
+
+function hasWordAt(lexer: Lexer, start: int, word: string): bool {
+  for (const index of Ranges.upTo(Str.length(word))) {
+    if (peek(lexer, start + index) != Str.byteAt(word, index)) {
+      return false
+    }
+  }
+  return true
+}
+
+function readLineIndent(lexer: Lexer): string uses alloc {
+  // The semicolon is the byte before the lexer index; walk back to the line start.
+  let lineStart = lexer.index - 1
+  while (lineStart > 0 && Str.byteAt(lexer.source, lineStart - 1) != NEWLINE) {
+    lineStart--
+  }
+  // Copy the leading blanks of that line.
+  let builder = Str.builder()
+  let index = lineStart
+  while (index < lexer.index - 1) {
+    const byte = Str.byteAt(lexer.source, index)
+    if (byte == SPACE) {
+      Str.appendChar(mutable builder, ' ')
+    } else if (byte == TAB) {
+      Str.appendChar(mutable builder, '\t')
+    } else {
+      break
+    }
+    index++
+  }
+  return Str.build(builder)
 }
 
 function hasPrefix(lexer: Lexer, prefix: string): bool {

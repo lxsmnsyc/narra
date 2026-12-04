@@ -151,7 +151,7 @@ Each error is one JSON object on a line of its own, on the standard output. The 
 | `range` | where the problem is, as `[line, column]` pairs, both counted from 1 |
 | `fixes` | the changes that would fix the error, often none |
 
-A fix has a `title` and a list of `edits`. Each edit replaces the text from `start` up to, but not including, `end` with `text`. Here the one edit replaces the `;` at line 3, column 17 with nothing.
+A fix has a `title` and a list of `edits`. Each edit replaces the text from `start` up to, but not including, `end` with `text`. Here the one edit replaces the `;` at line 3, column 17 with nothing. A `;` inside brackets gets the fix "replace the semicolon with a comma" instead.
 
 ## Explaining an error
 
@@ -165,7 +165,7 @@ narrac explain E0003
 E0003: semicolons are not used; end the statement with a line break
 
 Narra has no semicolons. A line break ends a statement.
-Fix: delete the `;`.
+Fix: inside brackets or between struct literal fields, replace the `;` with a comma. When more code follows on the same line, replace it with a line break. Otherwise delete it.
 Example: `return 0;` becomes `return 0`.
 ```
 

@@ -18,7 +18,7 @@ Batch-29 started from `feat/batch-28` at 0d83d780 and was rebased onto `main` at
 ## Checks
 
 - `sh scripts/test.sh` on each node branch: PASS, 12600 cases. The final tree's run is recorded in the PR.
-- `sh selfhost/bootstrap.sh`: fixed point, seed regenerated in b669665e.
+- `sh selfhost/bootstrap.sh`: fixed point, seed regenerated in c3a575ba.
 - nopanic on f5f7fda1 (before #165): FAIL 8 of 8, shrunk programs of 19 to 21 lines, as before.
 - `sh scripts/differential.sh HEAD 200`: no difference.
 

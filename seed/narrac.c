@@ -71414,7 +71414,7 @@ static M_Map_2cd27e14* f_7903810f_attachComments(A_Array_d2ee0abe* v_records_856
         if (t22583) {
           A_Array_57b3bd00* v_list_879 = t22582.u.v_Some.f_value;
           int64_t t22584 = narra_wrap_sub((v_list_879)->len, INT64_C(1));
-          S_7903810f_Attached t22585 = A_Array_57b3bd00_get(v_list_879, t22584, "src/syntax/trivia.nra:647:26");
+          S_7903810f_Attached t22585 = A_Array_57b3bd00_get(v_list_879, t22584, "src/syntax/trivia.nra:648:26");
           S_7903810f_Attached v_last_880 = t22585;
           bool t22586 = ((v_last_880).f_comment == v_commentIndex_864);
           if (t22586) {
@@ -71456,7 +71456,7 @@ static M_Map_2cd27e14* f_7903810f_attachComments(A_Array_d2ee0abe* v_records_856
         if (t22599) {
           A_Array_57b3bd00* v_list_881 = t22598.u.v_Some.f_value;
           int64_t t22600 = narra_wrap_sub((v_list_881)->len, INT64_C(1));
-          S_7903810f_Attached t22601 = A_Array_57b3bd00_get(v_list_881, t22600, "src/syntax/trivia.nra:657:26");
+          S_7903810f_Attached t22601 = A_Array_57b3bd00_get(v_list_881, t22600, "src/syntax/trivia.nra:658:26");
           S_7903810f_Attached v_last_882 = t22601;
           bool t22602 = ((v_last_882).f_comment == v_commentIndex_864);
           if (t22602) {
@@ -71551,7 +71551,7 @@ static int64_t f_7903810f_getTrailingEndLine(const S_7903810f_NodeRecord* v_reco
           E_7903810f_Placement t39659 = (v_item_890).f_placement;
           bool t39660 = t39659.tag == 1;
           if (t39660) {
-            S_7903810f_Comment t39661 = A_Array_9985d6f6_get(v_comments_887, (v_item_890).f_comment, "src/syntax/trivia.nra:688:36");
+            S_7903810f_Comment t39661 = A_Array_9985d6f6_get(v_comments_887, (v_item_890).f_comment, "src/syntax/trivia.nra:689:36");
             int64_t v_commentEnd_891 = ((t39661).f_end).f_line;
             bool t39662 = (v_commentEnd_891 > v_endLine_888);
             if (t39662) {
@@ -71593,7 +71593,7 @@ static void f_7903810f_markBlankLines(S_d1acab61_Set_403ea30d* v_blank_899, A_Ar
   A_Array_e7fe1e37_retain(t31134);
   for (int64_t i31135 = 0; i31135 < t31134->len; i31135++) {
     int64_t v_sibling_906 = t31134->items[i31135];
-    S_7903810f_NodeRecord t31136 = A_Array_d2ee0abe_get(v_records_900, v_sibling_906, "src/syntax/trivia.nra:724:27");
+    S_7903810f_NodeRecord t31136 = A_Array_d2ee0abe_get(v_records_900, v_sibling_906, "src/syntax/trivia.nra:725:27");
     S_7903810f_NodeRecord t31137 = t31136;
     retain_S_7903810f_NodeRecord(&(t31137));
     S_7903810f_NodeRecord v_record_907 = t31137;
@@ -71620,7 +71620,7 @@ static void f_7903810f_markBlankLines(S_d1acab61_Set_403ea30d* v_blank_899, A_Ar
             E_7903810f_Placement t31146 = (v_item_909).f_placement;
             bool t31147 = t31146.tag == 0;
             if (t31147) {
-              S_7903810f_Comment t31148 = A_Array_9985d6f6_get(v_comments_903, (v_item_909).f_comment, "src/syntax/trivia.nra:728:35");
+              S_7903810f_Comment t31148 = A_Array_9985d6f6_get(v_comments_903, (v_item_909).f_comment, "src/syntax/trivia.nra:729:35");
               S_7903810f_Comment t31149 = t31148;
               retain_S_7903810f_Comment(&(t31149));
               S_7903810f_Comment v_comment_910 = t31149;
@@ -71827,7 +71827,7 @@ static E_Option_e13cf2e3 f_7903810f_checkAttached(const S_7903810f_Trivia* v_tri
           S_7903810f_Attached v_item_930 = t7885->items[i7886];
           int64_t t7887 = INT64_C(1);
           int64_t t7888 = (v_item_930).f_comment;
-          int64_t* t7889 = A_Array_e7fe1e37_at(&v_counts_927, t7888, "src/syntax/trivia.nra:790:15");
+          int64_t* t7889 = A_Array_e7fe1e37_at(&v_counts_927, t7888, "src/syntax/trivia.nra:791:15");
           int64_t* t7890 = t7889;
           int64_t t7891 = narra_wrap_add((*t7890), t7887);
           *t7890 = t7891;
@@ -71840,17 +71840,17 @@ static E_Option_e13cf2e3 f_7903810f_checkAttached(const S_7903810f_Trivia* v_tri
   A_Array_5fce1d7c_release(t7875);
   int64_t t7892 = (v_counts_927)->len;
   for (int64_t v_index_931 = 0; v_index_931 < t7892; v_index_931++) {
-    int64_t t7893 = A_Array_e7fe1e37_get(v_counts_927, v_index_931, "src/syntax/trivia.nra:795:15");
+    int64_t t7893 = A_Array_e7fe1e37_get(v_counts_927, v_index_931, "src/syntax/trivia.nra:796:15");
     bool t7894 = (t7893 != INT64_C(1));
     if (t7894) {
-      S_7903810f_Comment t7895 = A_Array_9985d6f6_get(((*v_trivia_926)).f_comments, v_index_931, "src/syntax/trivia.nra:796:38");
+      S_7903810f_Comment t7895 = A_Array_9985d6f6_get(((*v_trivia_926)).f_comments, v_index_931, "src/syntax/trivia.nra:797:38");
       S_7903810f_Comment t7896 = t7895;
       retain_S_7903810f_Comment(&(t7896));
       S_7903810f_Comment v_comment_932 = t7896;
       lstr* t7897 = lstr_from_int(v_index_931);
       lstr* t7898 = lstr_from_int(((v_comment_932).f_pos).f_line);
       lstr* t7899 = lstr_from_int(((v_comment_932).f_pos).f_column);
-      int64_t t7900 = A_Array_e7fe1e37_get(v_counts_927, v_index_931, "src/syntax/trivia.nra:798:147");
+      int64_t t7900 = A_Array_e7fe1e37_get(v_counts_927, v_index_931, "src/syntax/trivia.nra:799:147");
       lstr* t7901 = lstr_from_int(t7900);
       lstr* t7902 = lstr_concat_n(9, (lstr*[]){(&L1655), t7897, (&L1656), t7898, (&L1657), t7899, (&L1658), t7901, (&L1659)});
       E_Option_e13cf2e3 t7903 = ((E_Option_e13cf2e3){.tag = 0, .u.v_Some = {.f_value = t7902}});
@@ -217215,7 +217215,7 @@ static E_b5d63200_Doc f_b5d63200_join(E_b5d63200_Doc v_separator_22523, A_Array_
       retain_E_b5d63200_Doc(t19911);
       A_Array_1d5ceef7_push(&v_joined_22525, t19911);
     }
-    E_b5d63200_Doc t19912 = A_Array_1d5ceef7_get(v_parts_22524, v_index_22526, "src/tools/fmtdoc.nra:70:38");
+    E_b5d63200_Doc t19912 = A_Array_1d5ceef7_get(v_parts_22524, v_index_22526, "src/tools/fmtdoc.nra:71:38");
     E_b5d63200_Doc t19913 = t19912;
     retain_E_b5d63200_Doc(t19913);
     A_Array_1d5ceef7_push(&v_joined_22525, t19913);
@@ -217280,12 +217280,12 @@ static void f_b5d63200_pushWork(S_b5d63200_Work* v_work_22533, E_b5d63200_Doc v_
     E_b5d63200_Doc t27883 = v_document_22534;
     retain_E_b5d63200_Doc(t27883);
     int64_t t27884 = ((*v_work_22533)).f_count;
-    E_b5d63200_Doc* t27885 = A_Array_1d5ceef7_at(&(v_work_22533)->f_documents, t27884, "src/tools/fmtdoc.nra:134:19");
+    E_b5d63200_Doc* t27885 = A_Array_1d5ceef7_at(&(v_work_22533)->f_documents, t27884, "src/tools/fmtdoc.nra:135:19");
     E_b5d63200_Doc* t27886 = t27885;
     release_E_b5d63200_Doc((*t27886));
     *t27886 = t27883;
     int64_t t27887 = ((*v_work_22533)).f_count;
-    int64_t* t27888 = A_Array_e7fe1e37_at(&(v_work_22533)->f_nodes, t27887, "src/tools/fmtdoc.nra:135:15");
+    int64_t* t27888 = A_Array_e7fe1e37_at(&(v_work_22533)->f_nodes, t27887, "src/tools/fmtdoc.nra:136:15");
     *t27888 = v_node_22535;
   } else {
     E_b5d63200_Doc t27889 = v_document_22534;
@@ -217328,11 +217328,11 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
     int64_t* t6281 = &(&v_work_22542)->f_count;
     int64_t t6282 = narra_wrap_sub((*t6281), t6280);
     *t6281 = t6282;
-    E_b5d63200_Doc t6283 = A_Array_1d5ceef7_get((v_work_22542).f_documents, (v_work_22542).f_count, "src/tools/fmtdoc.nra:155:35");
+    E_b5d63200_Doc t6283 = A_Array_1d5ceef7_get((v_work_22542).f_documents, (v_work_22542).f_count, "src/tools/fmtdoc.nra:156:35");
     E_b5d63200_Doc t6284 = t6283;
     retain_E_b5d63200_Doc(t6284);
     E_b5d63200_Doc v_current_22544 = t6284;
-    int64_t t6285 = A_Array_e7fe1e37_get((v_work_22542).f_nodes, (v_work_22542).f_count, "src/tools/fmtdoc.nra:156:28");
+    int64_t t6285 = A_Array_e7fe1e37_get((v_work_22542).f_nodes, (v_work_22542).f_count, "src/tools/fmtdoc.nra:157:28");
     int64_t v_node_22545 = t6285;
     E_b5d63200_Doc t6286 = v_current_22544;
     bool m6287 = false;
@@ -217342,12 +217342,12 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
         lstr* v_value_22546 = t6286.u->v_Text.f_text;
         m6287 = true;
         int64_t t6289 = v_node_22545;
-        int64_t* t6290 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6289, "src/tools/fmtdoc.nra:159:20");
+        int64_t* t6290 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6289, "src/tools/fmtdoc.nra:160:20");
         *t6290 = INT64_C(0);
         lstr* t6291 = v_value_22546;
         lstr_retain(t6291);
         int64_t t6292 = v_node_22545;
-        lstr** t6293 = A_Array_5fce1d7c_at(&(&v_arena_22541)->f_texts, t6292, "src/tools/fmtdoc.nra:160:20");
+        lstr** t6293 = A_Array_5fce1d7c_at(&(&v_arena_22541)->f_texts, t6292, "src/tools/fmtdoc.nra:161:20");
         lstr** t6294 = t6293;
         lstr_release((*t6294));
         *t6294 = t6291;
@@ -217359,7 +217359,7 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
         A_Array_1d5ceef7* v_parts_22547 = t6286.u->v_Concat.f_parts;
         m6287 = true;
         int64_t t6296 = v_node_22545;
-        int64_t* t6297 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6296, "src/tools/fmtdoc.nra:163:20");
+        int64_t* t6297 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6296, "src/tools/fmtdoc.nra:164:20");
         *t6297 = INT64_C(1);
         A_Array_e7fe1e37* t6298 = A_Array_e7fe1e37_new(0);
         A_Array_e7fe1e37* v_partNodes_22548 = t6298;
@@ -217374,7 +217374,7 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
         A_Array_e7fe1e37* t6302 = v_partNodes_22548;
         A_Array_e7fe1e37_retain(t6302);
         int64_t t6303 = v_node_22545;
-        A_Array_e7fe1e37** t6304 = A_Array_803a839a_at(&(&v_arena_22541)->f_children, t6303, "src/tools/fmtdoc.nra:168:23");
+        A_Array_e7fe1e37** t6304 = A_Array_803a839a_at(&(&v_arena_22541)->f_children, t6303, "src/tools/fmtdoc.nra:169:23");
         A_Array_e7fe1e37** t6305 = t6304;
         A_Array_e7fe1e37_release((*t6305));
         *t6305 = t6302;
@@ -217387,14 +217387,14 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
         E_b5d63200_Doc v_contents_22550 = t6286.u->v_Indent.f_contents;
         m6287 = true;
         int64_t t6307 = v_node_22545;
-        int64_t* t6308 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6307, "src/tools/fmtdoc.nra:171:20");
+        int64_t* t6308 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6307, "src/tools/fmtdoc.nra:172:20");
         *t6308 = INT64_C(2);
         int64_t t6309 = f_b5d63200_addChild(&v_arena_22541, &v_work_22542, v_contents_22550);
         int64_t v_contentsNode_22551 = t6309;
         A_Array_e7fe1e37* t6310 = A_Array_e7fe1e37_new(1);
         t6310->items[t6310->len++] = v_contentsNode_22551;
         int64_t t6311 = v_node_22545;
-        A_Array_e7fe1e37** t6312 = A_Array_803a839a_at(&(&v_arena_22541)->f_children, t6311, "src/tools/fmtdoc.nra:173:23");
+        A_Array_e7fe1e37** t6312 = A_Array_803a839a_at(&(&v_arena_22541)->f_children, t6311, "src/tools/fmtdoc.nra:174:23");
         A_Array_e7fe1e37** t6313 = t6312;
         A_Array_e7fe1e37_release((*t6313));
         *t6313 = t6310;
@@ -217407,17 +217407,17 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
         int64_t v_id_22553 = t6286.u->v_Group.f_id;
         m6287 = true;
         int64_t t6315 = v_node_22545;
-        int64_t* t6316 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6315, "src/tools/fmtdoc.nra:176:20");
+        int64_t* t6316 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6315, "src/tools/fmtdoc.nra:177:20");
         *t6316 = INT64_C(3);
         int64_t t6317 = v_node_22545;
-        int64_t* t6318 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_ids, t6317, "src/tools/fmtdoc.nra:177:18");
+        int64_t* t6318 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_ids, t6317, "src/tools/fmtdoc.nra:178:18");
         *t6318 = v_id_22553;
         int64_t t6319 = f_b5d63200_addChild(&v_arena_22541, &v_work_22542, v_contents_22552);
         int64_t v_contentsNode_22554 = t6319;
         A_Array_e7fe1e37* t6320 = A_Array_e7fe1e37_new(1);
         t6320->items[t6320->len++] = v_contentsNode_22554;
         int64_t t6321 = v_node_22545;
-        A_Array_e7fe1e37** t6322 = A_Array_803a839a_at(&(&v_arena_22541)->f_children, t6321, "src/tools/fmtdoc.nra:179:23");
+        A_Array_e7fe1e37** t6322 = A_Array_803a839a_at(&(&v_arena_22541)->f_children, t6321, "src/tools/fmtdoc.nra:180:23");
         A_Array_e7fe1e37** t6323 = t6322;
         A_Array_e7fe1e37_release((*t6323));
         *t6323 = t6320;
@@ -217428,7 +217428,7 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
       if (t6324) {
         m6287 = true;
         int64_t t6325 = v_node_22545;
-        int64_t* t6326 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6325, "src/tools/fmtdoc.nra:182:20");
+        int64_t* t6326 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6325, "src/tools/fmtdoc.nra:183:20");
         *t6326 = INT64_C(4);
       }
     }
@@ -217437,7 +217437,7 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
       if (t6327) {
         m6287 = true;
         int64_t t6328 = v_node_22545;
-        int64_t* t6329 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6328, "src/tools/fmtdoc.nra:185:20");
+        int64_t* t6329 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6328, "src/tools/fmtdoc.nra:186:20");
         *t6329 = INT64_C(5);
       }
     }
@@ -217446,7 +217446,7 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
       if (t6330) {
         m6287 = true;
         int64_t t6331 = v_node_22545;
-        int64_t* t6332 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6331, "src/tools/fmtdoc.nra:188:20");
+        int64_t* t6332 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6331, "src/tools/fmtdoc.nra:189:20");
         *t6332 = INT64_C(6);
       }
     }
@@ -217458,10 +217458,10 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
         int64_t v_groupId_22557 = t6286.u->v_IfBreak.f_groupId;
         m6287 = true;
         int64_t t6334 = v_node_22545;
-        int64_t* t6335 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6334, "src/tools/fmtdoc.nra:191:20");
+        int64_t* t6335 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6334, "src/tools/fmtdoc.nra:192:20");
         *t6335 = INT64_C(7);
         int64_t t6336 = v_node_22545;
-        int64_t* t6337 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_ids, t6336, "src/tools/fmtdoc.nra:192:18");
+        int64_t* t6337 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_ids, t6336, "src/tools/fmtdoc.nra:193:18");
         *t6337 = v_groupId_22557;
         int64_t t6338 = f_b5d63200_addChild(&v_arena_22541, &v_work_22542, v_broken_22555);
         int64_t v_brokenNode_22558 = t6338;
@@ -217471,7 +217471,7 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
         t6340->items[t6340->len++] = v_brokenNode_22558;
         t6340->items[t6340->len++] = v_flatNode_22559;
         int64_t t6341 = v_node_22545;
-        A_Array_e7fe1e37** t6342 = A_Array_803a839a_at(&(&v_arena_22541)->f_children, t6341, "src/tools/fmtdoc.nra:195:23");
+        A_Array_e7fe1e37** t6342 = A_Array_803a839a_at(&(&v_arena_22541)->f_children, t6341, "src/tools/fmtdoc.nra:196:23");
         A_Array_e7fe1e37** t6343 = t6342;
         A_Array_e7fe1e37_release((*t6343));
         *t6343 = t6340;
@@ -217483,14 +217483,14 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
         E_b5d63200_Doc v_contents_22560 = t6286.u->v_LineSuffix.f_contents;
         m6287 = true;
         int64_t t6345 = v_node_22545;
-        int64_t* t6346 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6345, "src/tools/fmtdoc.nra:198:20");
+        int64_t* t6346 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6345, "src/tools/fmtdoc.nra:199:20");
         *t6346 = INT64_C(8);
         int64_t t6347 = f_b5d63200_addChild(&v_arena_22541, &v_work_22542, v_contents_22560);
         int64_t v_contentsNode_22561 = t6347;
         A_Array_e7fe1e37* t6348 = A_Array_e7fe1e37_new(1);
         t6348->items[t6348->len++] = v_contentsNode_22561;
         int64_t t6349 = v_node_22545;
-        A_Array_e7fe1e37** t6350 = A_Array_803a839a_at(&(&v_arena_22541)->f_children, t6349, "src/tools/fmtdoc.nra:200:23");
+        A_Array_e7fe1e37** t6350 = A_Array_803a839a_at(&(&v_arena_22541)->f_children, t6349, "src/tools/fmtdoc.nra:201:23");
         A_Array_e7fe1e37** t6351 = t6350;
         A_Array_e7fe1e37_release((*t6351));
         *t6351 = t6348;
@@ -217501,7 +217501,7 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
       if (t6352) {
         m6287 = true;
         int64_t t6353 = v_node_22545;
-        int64_t* t6354 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6353, "src/tools/fmtdoc.nra:203:20");
+        int64_t* t6354 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6353, "src/tools/fmtdoc.nra:204:20");
         *t6354 = INT64_C(9);
       }
     }
@@ -217510,7 +217510,7 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
       if (t6355) {
         m6287 = true;
         int64_t t6356 = v_node_22545;
-        int64_t* t6357 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6356, "src/tools/fmtdoc.nra:206:20");
+        int64_t* t6357 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6356, "src/tools/fmtdoc.nra:207:20");
         *t6357 = INT64_C(10);
       }
     }
@@ -217519,7 +217519,7 @@ static S_b5d63200_Arena f_b5d63200_flatten(E_b5d63200_Doc v_document_22540) {
       if (t6358) {
         m6287 = true;
         int64_t t6359 = v_node_22545;
-        int64_t* t6360 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6359, "src/tools/fmtdoc.nra:209:20");
+        int64_t* t6360 = A_Array_e7fe1e37_at(&(&v_arena_22541)->f_kinds, t6359, "src/tools/fmtdoc.nra:210:20");
         *t6360 = INT64_C(11);
       }
     }
@@ -217544,7 +217544,7 @@ static void f_b5d63200_markForced(S_b5d63200_Arena* v_arena_22562) {
     int64_t t19923 = narra_wrap_sub(v_count_22563, INT64_C(1));
     int64_t t19924 = narra_wrap_sub(t19923, v_step_22564);
     int64_t v_node_22565 = t19924;
-    int64_t t19925 = A_Array_e7fe1e37_get(((*v_arena_22562)).f_kinds, v_node_22565, "src/tools/fmtdoc.nra:223:29");
+    int64_t t19925 = A_Array_e7fe1e37_get(((*v_arena_22562)).f_kinds, v_node_22565, "src/tools/fmtdoc.nra:224:29");
     int64_t v_kind_22566 = t19925;
     bool t19926 = (v_kind_22566 == INT64_C(6));
     if (!t19926) {
@@ -217555,12 +217555,12 @@ static void f_b5d63200_markForced(S_b5d63200_Arena* v_arena_22562) {
       t19927 = (v_kind_22566 == INT64_C(10));
     }
     bool v_forced_22567 = t19927;
-    A_Array_e7fe1e37* t19928 = A_Array_803a839a_get(((*v_arena_22562)).f_children, v_node_22565, "src/tools/fmtdoc.nra:225:53");
+    A_Array_e7fe1e37* t19928 = A_Array_803a839a_get(((*v_arena_22562)).f_children, v_node_22565, "src/tools/fmtdoc.nra:226:53");
     A_Array_e7fe1e37* t19929 = t19928;
     A_Array_e7fe1e37_retain(t19929);
     for (int64_t i19930 = 0; i19930 < t19929->len; i19930++) {
       int64_t v_child_22568 = t19929->items[i19930];
-      bool t19931 = A_Array_9ce4722e_get(((*v_arena_22562)).f_forced, v_child_22568, "src/tools/fmtdoc.nra:226:23");
+      bool t19931 = A_Array_9ce4722e_get(((*v_arena_22562)).f_forced, v_child_22568, "src/tools/fmtdoc.nra:227:23");
       bool t19932 = t19931;
       if (t19932) {
         *&v_forced_22567 = true;
@@ -217568,7 +217568,7 @@ static void f_b5d63200_markForced(S_b5d63200_Arena* v_arena_22562) {
     }
     A_Array_e7fe1e37_release(t19929);
     int64_t t19933 = v_node_22565;
-    bool* t19934 = A_Array_9ce4722e_at(&(v_arena_22562)->f_forced, t19933, "src/tools/fmtdoc.nra:230:17");
+    bool* t19934 = A_Array_9ce4722e_at(&(v_arena_22562)->f_forced, t19933, "src/tools/fmtdoc.nra:231:17");
     *t19934 = v_forced_22567;
   }
 }
@@ -217577,13 +217577,13 @@ static void f_b5d63200_pushCommand(S_b5d63200_Printer* v_printer_22569, int64_t 
   bool t6363 = (((*v_printer_22569)).f_commandCount < (((*v_printer_22569)).f_commandNodes)->len);
   if (t6363) {
     int64_t t6364 = ((*v_printer_22569)).f_commandCount;
-    int64_t* t6365 = A_Array_e7fe1e37_at(&(v_printer_22569)->f_commandIndents, t6364, "src/tools/fmtdoc.nra:255:27");
+    int64_t* t6365 = A_Array_e7fe1e37_at(&(v_printer_22569)->f_commandIndents, t6364, "src/tools/fmtdoc.nra:256:27");
     *t6365 = v_indent_22570;
     int64_t t6366 = ((*v_printer_22569)).f_commandCount;
-    int64_t* t6367 = A_Array_e7fe1e37_at(&(v_printer_22569)->f_commandModes, t6366, "src/tools/fmtdoc.nra:256:25");
+    int64_t* t6367 = A_Array_e7fe1e37_at(&(v_printer_22569)->f_commandModes, t6366, "src/tools/fmtdoc.nra:257:25");
     *t6367 = v_mode_22571;
     int64_t t6368 = ((*v_printer_22569)).f_commandCount;
-    int64_t* t6369 = A_Array_e7fe1e37_at(&(v_printer_22569)->f_commandNodes, t6368, "src/tools/fmtdoc.nra:257:25");
+    int64_t* t6369 = A_Array_e7fe1e37_at(&(v_printer_22569)->f_commandNodes, t6368, "src/tools/fmtdoc.nra:258:25");
     *t6369 = v_node_22572;
   } else {
     A_Array_e7fe1e37_push(&(v_printer_22569)->f_commandIndents, v_indent_22570);
@@ -217600,10 +217600,10 @@ static void f_b5d63200_pushScratch(S_b5d63200_Printer* v_printer_22573, int64_t 
   bool t19937 = (((*v_printer_22573)).f_scratchCount < (((*v_printer_22573)).f_scratchNodes)->len);
   if (t19937) {
     int64_t t19938 = ((*v_printer_22573)).f_scratchCount;
-    int64_t* t19939 = A_Array_e7fe1e37_at(&(v_printer_22573)->f_scratchModes, t19938, "src/tools/fmtdoc.nra:268:25");
+    int64_t* t19939 = A_Array_e7fe1e37_at(&(v_printer_22573)->f_scratchModes, t19938, "src/tools/fmtdoc.nra:269:25");
     *t19939 = v_mode_22574;
     int64_t t19940 = ((*v_printer_22573)).f_scratchCount;
-    int64_t* t19941 = A_Array_e7fe1e37_at(&(v_printer_22573)->f_scratchNodes, t19940, "src/tools/fmtdoc.nra:269:25");
+    int64_t* t19941 = A_Array_e7fe1e37_at(&(v_printer_22573)->f_scratchNodes, t19940, "src/tools/fmtdoc.nra:270:25");
     *t19941 = v_node_22575;
   } else {
     A_Array_e7fe1e37_push(&(v_printer_22573)->f_scratchModes, v_mode_22574);
@@ -217619,16 +217619,16 @@ static void f_b5d63200_addSuffix(S_b5d63200_Printer* v_printer_22576, int64_t v_
   bool t6387 = (((*v_printer_22576)).f_suffixCount < (((*v_printer_22576)).f_suffixNodes)->len);
   if (t6387) {
     int64_t t6388 = ((*v_printer_22576)).f_suffixCount;
-    int64_t* t6389 = A_Array_e7fe1e37_at(&(v_printer_22576)->f_suffixIndents, t6388, "src/tools/fmtdoc.nra:285:26");
+    int64_t* t6389 = A_Array_e7fe1e37_at(&(v_printer_22576)->f_suffixIndents, t6388, "src/tools/fmtdoc.nra:286:26");
     *t6389 = v_indent_22577;
     int64_t t6390 = ((*v_printer_22576)).f_suffixCount;
-    int64_t* t6391 = A_Array_e7fe1e37_at(&(v_printer_22576)->f_suffixModes, t6390, "src/tools/fmtdoc.nra:286:24");
+    int64_t* t6391 = A_Array_e7fe1e37_at(&(v_printer_22576)->f_suffixModes, t6390, "src/tools/fmtdoc.nra:287:24");
     *t6391 = v_mode_22578;
     int64_t t6392 = ((*v_printer_22576)).f_suffixCount;
-    int64_t* t6393 = A_Array_e7fe1e37_at(&(v_printer_22576)->f_suffixNodes, t6392, "src/tools/fmtdoc.nra:287:24");
+    int64_t* t6393 = A_Array_e7fe1e37_at(&(v_printer_22576)->f_suffixNodes, t6392, "src/tools/fmtdoc.nra:288:24");
     *t6393 = v_node_22579;
     int64_t t6394 = ((*v_printer_22576)).f_suffixCount;
-    bool* t6395 = A_Array_9ce4722e_at(&(v_printer_22576)->f_suffixBreaks, t6394, "src/tools/fmtdoc.nra:288:25");
+    bool* t6395 = A_Array_9ce4722e_at(&(v_printer_22576)->f_suffixBreaks, t6394, "src/tools/fmtdoc.nra:289:25");
     *t6395 = v_breaks_22580;
   } else {
     A_Array_e7fe1e37_push(&(v_printer_22576)->f_suffixIndents, v_indent_22577);
@@ -217649,18 +217649,18 @@ static void f_b5d63200_flushSuffixes(S_b5d63200_Printer* v_printer_22581, int64_
     int64_t t6375 = narra_wrap_sub(((*v_printer_22581)).f_suffixCount, INT64_C(1));
     int64_t t6376 = narra_wrap_sub(t6375, v_step_22583);
     int64_t v_index_22584 = t6376;
-    int64_t t6377 = A_Array_e7fe1e37_get(((*v_printer_22581)).f_suffixIndents, v_index_22584, "src/tools/fmtdoc.nra:303:39");
+    int64_t t6377 = A_Array_e7fe1e37_get(((*v_printer_22581)).f_suffixIndents, v_index_22584, "src/tools/fmtdoc.nra:304:39");
     int64_t v_indent_22585 = t6377;
     bool t6378 = (v_moveTo_22582 >= INT64_C(0));
     if (t6378) {
       *&v_indent_22585 = v_moveTo_22582;
     }
-    int64_t t6379 = A_Array_e7fe1e37_get(((*v_printer_22581)).f_suffixModes, v_index_22584, "src/tools/fmtdoc.nra:307:37");
+    int64_t t6379 = A_Array_e7fe1e37_get(((*v_printer_22581)).f_suffixModes, v_index_22584, "src/tools/fmtdoc.nra:308:37");
     int64_t v_mode_22586 = t6379;
-    int64_t t6380 = A_Array_e7fe1e37_get(((*v_printer_22581)).f_suffixNodes, v_index_22584, "src/tools/fmtdoc.nra:308:37");
+    int64_t t6380 = A_Array_e7fe1e37_get(((*v_printer_22581)).f_suffixNodes, v_index_22584, "src/tools/fmtdoc.nra:309:37");
     int64_t v_node_22587 = t6380;
     f_b5d63200_pushCommand(v_printer_22581, v_indent_22585, v_mode_22586, v_node_22587);
-    bool t6381 = A_Array_9ce4722e_get(((*v_printer_22581)).f_suffixBreaks, v_index_22584, "src/tools/fmtdoc.nra:310:29");
+    bool t6381 = A_Array_9ce4722e_get(((*v_printer_22581)).f_suffixBreaks, v_index_22584, "src/tools/fmtdoc.nra:311:29");
     bool t6382 = t6381;
     if (t6382) {
       int64_t t6383 = narra_wrap_neg(INT64_C(1));
@@ -217710,9 +217710,9 @@ static bool f_b5d63200_fits(S_b5d63200_Printer* v_printer_22592, const S_b5d6320
       int64_t* t6435 = &(v_printer_22592)->f_scratchCount;
       int64_t t6436 = narra_wrap_sub((*t6435), t6434);
       *t6435 = t6436;
-      int64_t t6437 = A_Array_e7fe1e37_get(((*v_printer_22592)).f_scratchModes, ((*v_printer_22592)).f_scratchCount, "src/tools/fmtdoc.nra:345:34");
+      int64_t t6437 = A_Array_e7fe1e37_get(((*v_printer_22592)).f_scratchModes, ((*v_printer_22592)).f_scratchCount, "src/tools/fmtdoc.nra:346:34");
       *&v_mode_22599 = t6437;
-      int64_t t6438 = A_Array_e7fe1e37_get(((*v_printer_22592)).f_scratchNodes, ((*v_printer_22592)).f_scratchCount, "src/tools/fmtdoc.nra:346:34");
+      int64_t t6438 = A_Array_e7fe1e37_get(((*v_printer_22592)).f_scratchNodes, ((*v_printer_22592)).f_scratchCount, "src/tools/fmtdoc.nra:347:34");
       *&v_node_22600 = t6438;
     } else {
       bool t6439 = (v_restIndex_22598 > INT64_C(0));
@@ -217721,20 +217721,20 @@ static bool f_b5d63200_fits(S_b5d63200_Printer* v_printer_22592, const S_b5d6320
         int64_t* t6441 = &v_restIndex_22598;
         int64_t t6442 = narra_wrap_sub((*t6441), t6440);
         *t6441 = t6442;
-        int64_t t6443 = A_Array_e7fe1e37_get(((*v_printer_22592)).f_commandModes, v_restIndex_22598, "src/tools/fmtdoc.nra:350:34");
+        int64_t t6443 = A_Array_e7fe1e37_get(((*v_printer_22592)).f_commandModes, v_restIndex_22598, "src/tools/fmtdoc.nra:351:34");
         *&v_mode_22599 = t6443;
-        int64_t t6444 = A_Array_e7fe1e37_get(((*v_printer_22592)).f_commandNodes, v_restIndex_22598, "src/tools/fmtdoc.nra:351:34");
+        int64_t t6444 = A_Array_e7fe1e37_get(((*v_printer_22592)).f_commandNodes, v_restIndex_22598, "src/tools/fmtdoc.nra:352:34");
         *&v_node_22600 = t6444;
       } else {
         bool t6445 = true;
         return t6445;
       }
     }
-    int64_t t6446 = A_Array_e7fe1e37_get(((*v_arena_22593)).f_kinds, v_node_22600, "src/tools/fmtdoc.nra:355:29");
+    int64_t t6446 = A_Array_e7fe1e37_get(((*v_arena_22593)).f_kinds, v_node_22600, "src/tools/fmtdoc.nra:356:29");
     int64_t v_kind_22601 = t6446;
     bool t6447 = (v_kind_22601 == INT64_C(0));
     if (t6447) {
-      lstr* t6448 = A_Array_5fce1d7c_get(((*v_arena_22593)).f_texts, v_node_22600, "src/tools/fmtdoc.nra:357:41");
+      lstr* t6448 = A_Array_5fce1d7c_get(((*v_arena_22593)).f_texts, v_node_22600, "src/tools/fmtdoc.nra:358:41");
       int64_t t6449 = narra_str_char_count(t6448);
       int64_t* t6450 = &v_width_22597;
       int64_t t6451 = narra_wrap_sub((*t6450), t6449);
@@ -217742,7 +217742,7 @@ static bool f_b5d63200_fits(S_b5d63200_Printer* v_printer_22592, const S_b5d6320
     } else {
       bool t6452 = (v_kind_22601 == INT64_C(1));
       if (t6452) {
-        A_Array_e7fe1e37* t6453 = A_Array_803a839a_get(((*v_arena_22593)).f_children, v_node_22600, "src/tools/fmtdoc.nra:359:35");
+        A_Array_e7fe1e37* t6453 = A_Array_803a839a_get(((*v_arena_22593)).f_children, v_node_22600, "src/tools/fmtdoc.nra:360:35");
         A_Array_e7fe1e37* t6454 = t6453;
         A_Array_e7fe1e37_retain(t6454);
         A_Array_e7fe1e37* v_parts_22602 = t6454;
@@ -217751,48 +217751,48 @@ static bool f_b5d63200_fits(S_b5d63200_Printer* v_printer_22592, const S_b5d6320
         for (int64_t v_step_22603 = t6455; v_step_22603 < t6456; v_step_22603++) {
           int64_t t6457 = narra_wrap_sub((v_parts_22602)->len, INT64_C(1));
           int64_t t6458 = narra_wrap_sub(t6457, v_step_22603);
-          int64_t t6459 = A_Array_e7fe1e37_get(v_parts_22602, t6458, "src/tools/fmtdoc.nra:361:49");
+          int64_t t6459 = A_Array_e7fe1e37_get(v_parts_22602, t6458, "src/tools/fmtdoc.nra:362:49");
           f_b5d63200_pushScratch(v_printer_22592, v_mode_22599, t6459);
         }
         A_Array_e7fe1e37_release(v_parts_22602);
       } else {
         bool t6460 = (v_kind_22601 == INT64_C(2));
         if (t6460) {
-          A_Array_e7fe1e37* t6461 = A_Array_803a839a_get(((*v_arena_22593)).f_children, v_node_22600, "src/tools/fmtdoc.nra:364:56");
-          int64_t t6462 = A_Array_e7fe1e37_get(t6461, INT64_C(0), "src/tools/fmtdoc.nra:364:62");
+          A_Array_e7fe1e37* t6461 = A_Array_803a839a_get(((*v_arena_22593)).f_children, v_node_22600, "src/tools/fmtdoc.nra:365:56");
+          int64_t t6462 = A_Array_e7fe1e37_get(t6461, INT64_C(0), "src/tools/fmtdoc.nra:365:62");
           f_b5d63200_pushScratch(v_printer_22592, v_mode_22599, t6462);
         } else {
           bool t6463 = (v_kind_22601 == INT64_C(3));
           if (t6463) {
             int64_t v_groupMode_22604 = v_mode_22599;
-            bool t6464 = A_Array_9ce4722e_get(((*v_arena_22593)).f_forced, v_node_22600, "src/tools/fmtdoc.nra:367:23");
+            bool t6464 = A_Array_9ce4722e_get(((*v_arena_22593)).f_forced, v_node_22600, "src/tools/fmtdoc.nra:368:23");
             bool t6465 = t6464;
             if (t6465) {
               *&v_groupMode_22604 = INT64_C(1);
             }
-            A_Array_e7fe1e37* t6466 = A_Array_803a839a_get(((*v_arena_22593)).f_children, v_node_22600, "src/tools/fmtdoc.nra:370:61");
-            int64_t t6467 = A_Array_e7fe1e37_get(t6466, INT64_C(0), "src/tools/fmtdoc.nra:370:67");
+            A_Array_e7fe1e37* t6466 = A_Array_803a839a_get(((*v_arena_22593)).f_children, v_node_22600, "src/tools/fmtdoc.nra:371:61");
+            int64_t t6467 = A_Array_e7fe1e37_get(t6466, INT64_C(0), "src/tools/fmtdoc.nra:371:67");
             f_b5d63200_pushScratch(v_printer_22592, v_groupMode_22604, t6467);
           } else {
             bool t6468 = (v_kind_22601 == INT64_C(7));
             if (t6468) {
               int64_t v_groupMode_22605 = v_mode_22599;
-              int64_t t6469 = A_Array_e7fe1e37_get(((*v_arena_22593)).f_ids, v_node_22600, "src/tools/fmtdoc.nra:373:20");
+              int64_t t6469 = A_Array_e7fe1e37_get(((*v_arena_22593)).f_ids, v_node_22600, "src/tools/fmtdoc.nra:374:20");
               int64_t t6470 = narra_wrap_neg(INT64_C(1));
               bool t6471 = (t6469 != t6470);
               if (t6471) {
-                int64_t t6472 = A_Array_e7fe1e37_get(((*v_arena_22593)).f_ids, v_node_22600, "src/tools/fmtdoc.nra:374:53");
+                int64_t t6472 = A_Array_e7fe1e37_get(((*v_arena_22593)).f_ids, v_node_22600, "src/tools/fmtdoc.nra:375:53");
                 int64_t t6473 = f_b5d63200_findGroupMode(&(*v_printer_22592), t6472);
                 *&v_groupMode_22605 = t6473;
               }
               bool t6474 = (v_groupMode_22605 == INT64_C(1));
               if (t6474) {
-                A_Array_e7fe1e37* t6475 = A_Array_803a839a_get(((*v_arena_22593)).f_children, v_node_22600, "src/tools/fmtdoc.nra:377:58");
-                int64_t t6476 = A_Array_e7fe1e37_get(t6475, INT64_C(0), "src/tools/fmtdoc.nra:377:64");
+                A_Array_e7fe1e37* t6475 = A_Array_803a839a_get(((*v_arena_22593)).f_children, v_node_22600, "src/tools/fmtdoc.nra:378:58");
+                int64_t t6476 = A_Array_e7fe1e37_get(t6475, INT64_C(0), "src/tools/fmtdoc.nra:378:64");
                 f_b5d63200_pushScratch(v_printer_22592, v_mode_22599, t6476);
               } else {
-                A_Array_e7fe1e37* t6477 = A_Array_803a839a_get(((*v_arena_22593)).f_children, v_node_22600, "src/tools/fmtdoc.nra:379:58");
-                int64_t t6478 = A_Array_e7fe1e37_get(t6477, INT64_C(1), "src/tools/fmtdoc.nra:379:64");
+                A_Array_e7fe1e37* t6477 = A_Array_803a839a_get(((*v_arena_22593)).f_children, v_node_22600, "src/tools/fmtdoc.nra:380:58");
+                int64_t t6478 = A_Array_e7fe1e37_get(t6477, INT64_C(1), "src/tools/fmtdoc.nra:380:64");
                 f_b5d63200_pushScratch(v_printer_22592, v_mode_22599, t6478);
               }
             } else {
@@ -217857,7 +217857,7 @@ static void f_b5d63200_writeText(S_b5d63200_Writer* v_writer_22607, lstr* v_valu
     bool t6399 = (v_end_22612 > INT64_C(0));
     if (t6399) {
       int64_t t6400 = narra_wrap_sub(v_end_22612, INT64_C(1));
-      bool t6401 = f_b5d63200_isBlank(narra_str_byte_at(v_value_22608, t6400, "src/tools/fmtdoc.nra:423:39"));
+      bool t6401 = f_b5d63200_isBlank(narra_str_byte_at(v_value_22608, t6400, "src/tools/fmtdoc.nra:424:39"));
       t6399 = t6401;
     }
     bool t6402 = t6399;
@@ -217926,7 +217926,7 @@ static void f_b5d63200_writeText(S_b5d63200_Writer* v_writer_22607, lstr* v_valu
   lstr* t6428 = f_6a324f15_substring(v_value_22608, INT64_C(0), v_end_22612);
   narra_sb_append(&(v_writer_22607)->f_builder, t6428);
   lstr_release(t6428);
-  lstr* t6429 = narra_str_slice_from(v_value_22608, v_end_22612, "src/tools/fmtdoc.nra:457:33");
+  lstr* t6429 = narra_str_slice_from(v_value_22608, v_end_22612, "src/tools/fmtdoc.nra:458:33");
   lstr** t6430 = &(v_writer_22607)->f_pending;
   lstr_release((*t6430));
   *t6430 = t6429;
@@ -217995,27 +217995,27 @@ static lstr* f_b5d63200_printDocument(E_b5d63200_Doc v_document_22621, const S_b
     int64_t* t2218 = &(&v_printer_22624)->f_commandCount;
     int64_t t2219 = narra_wrap_sub((*t2218), t2217);
     *t2218 = t2219;
-    int64_t t2220 = A_Array_e7fe1e37_get((v_printer_22624).f_commandIndents, (v_printer_22624).f_commandCount, "src/tools/fmtdoc.nra:515:42");
+    int64_t t2220 = A_Array_e7fe1e37_get((v_printer_22624).f_commandIndents, (v_printer_22624).f_commandCount, "src/tools/fmtdoc.nra:516:42");
     int64_t v_indent_22627 = t2220;
-    int64_t t2221 = A_Array_e7fe1e37_get((v_printer_22624).f_commandModes, (v_printer_22624).f_commandCount, "src/tools/fmtdoc.nra:516:38");
+    int64_t t2221 = A_Array_e7fe1e37_get((v_printer_22624).f_commandModes, (v_printer_22624).f_commandCount, "src/tools/fmtdoc.nra:517:38");
     int64_t v_mode_22628 = t2221;
-    int64_t t2222 = A_Array_e7fe1e37_get((v_printer_22624).f_commandNodes, (v_printer_22624).f_commandCount, "src/tools/fmtdoc.nra:517:38");
+    int64_t t2222 = A_Array_e7fe1e37_get((v_printer_22624).f_commandNodes, (v_printer_22624).f_commandCount, "src/tools/fmtdoc.nra:518:38");
     int64_t v_node_22629 = t2222;
     bool t2223 = (v_node_22629 < INT64_C(0));
     if (t2223) {
       f_b5d63200_writeNewline(&v_writer_22625, v_indent_22627, &(*v_options_22622));
       continue;
     }
-    int64_t t2224 = A_Array_e7fe1e37_get((v_arena_22623).f_kinds, v_node_22629, "src/tools/fmtdoc.nra:522:29");
+    int64_t t2224 = A_Array_e7fe1e37_get((v_arena_22623).f_kinds, v_node_22629, "src/tools/fmtdoc.nra:523:29");
     int64_t v_kind_22630 = t2224;
     bool t2225 = (v_kind_22630 == INT64_C(0));
     if (t2225) {
       bool t2226 = ((v_printer_22624).f_suffixCount > INT64_C(0));
       if (t2226) {
-        lstr* t2227 = A_Array_5fce1d7c_get((v_arena_22623).f_texts, v_node_22629, "src/tools/fmtdoc.nra:526:38");
+        lstr* t2227 = A_Array_5fce1d7c_get((v_arena_22623).f_texts, v_node_22629, "src/tools/fmtdoc.nra:527:38");
         bool t2228 = narra_str_starts_with(t2227, (&L400));
         if (!t2228) {
-          lstr* t2229 = A_Array_5fce1d7c_get((v_arena_22623).f_texts, v_node_22629, "src/tools/fmtdoc.nra:526:81");
+          lstr* t2229 = A_Array_5fce1d7c_get((v_arena_22623).f_texts, v_node_22629, "src/tools/fmtdoc.nra:527:81");
           t2228 = narra_str_starts_with(t2229, (&L401));
         }
         t2226 = t2228;
@@ -218034,13 +218034,13 @@ static lstr* f_b5d63200_printDocument(E_b5d63200_Doc v_document_22621, const S_b
         lstr_release((*t2236));
         *t2236 = t2235;
       } else {
-        lstr* t2237 = A_Array_5fce1d7c_get((v_arena_22623).f_texts, v_node_22629, "src/tools/fmtdoc.nra:535:46");
+        lstr* t2237 = A_Array_5fce1d7c_get((v_arena_22623).f_texts, v_node_22629, "src/tools/fmtdoc.nra:536:46");
         f_b5d63200_writeText(&v_writer_22625, t2237, &(*v_options_22622), v_indent_22627);
       }
     } else {
       bool t2238 = (v_kind_22630 == INT64_C(1));
       if (t2238) {
-        A_Array_e7fe1e37* t2239 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:538:35");
+        A_Array_e7fe1e37* t2239 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:539:35");
         A_Array_e7fe1e37* t2240 = t2239;
         A_Array_e7fe1e37_retain(t2240);
         A_Array_e7fe1e37* v_parts_22631 = t2240;
@@ -218049,7 +218049,7 @@ static lstr* f_b5d63200_printDocument(E_b5d63200_Doc v_document_22621, const S_b
         for (int64_t v_step_22632 = t2241; v_step_22632 < t2242; v_step_22632++) {
           int64_t t2243 = narra_wrap_sub((v_parts_22631)->len, INT64_C(1));
           int64_t t2244 = narra_wrap_sub(t2243, v_step_22632);
-          int64_t t2245 = A_Array_e7fe1e37_get(v_parts_22631, t2244, "src/tools/fmtdoc.nra:540:57");
+          int64_t t2245 = A_Array_e7fe1e37_get(v_parts_22631, t2244, "src/tools/fmtdoc.nra:541:57");
           f_b5d63200_pushCommand(&v_printer_22624, v_indent_22627, v_mode_22628, t2245);
         }
         A_Array_e7fe1e37_release(v_parts_22631);
@@ -218057,8 +218057,8 @@ static lstr* f_b5d63200_printDocument(E_b5d63200_Doc v_document_22621, const S_b
         bool t2246 = (v_kind_22630 == INT64_C(2));
         if (t2246) {
           int64_t t2247 = narra_wrap_add(v_indent_22627, INT64_C(1));
-          A_Array_e7fe1e37* t2248 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:543:68");
-          int64_t t2249 = A_Array_e7fe1e37_get(t2248, INT64_C(0), "src/tools/fmtdoc.nra:543:74");
+          A_Array_e7fe1e37* t2248 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:544:68");
+          int64_t t2249 = A_Array_e7fe1e37_get(t2248, INT64_C(0), "src/tools/fmtdoc.nra:544:74");
           f_b5d63200_pushCommand(&v_printer_22624, t2247, v_mode_22628, t2249);
         } else {
           bool t2250 = (v_kind_22630 == INT64_C(3));
@@ -218070,7 +218070,7 @@ static lstr* f_b5d63200_printDocument(E_b5d63200_Doc v_document_22621, const S_b
             }
             bool t2252 = t2251;
             if (t2252) {
-              bool t2253 = A_Array_9ce4722e_get((v_arena_22623).f_forced, v_node_22629, "src/tools/fmtdoc.nra:547:26");
+              bool t2253 = A_Array_9ce4722e_get((v_arena_22623).f_forced, v_node_22629, "src/tools/fmtdoc.nra:548:26");
               bool t2254 = (!t2253);
               if (t2254) {
                 *&v_groupMode_22633 = INT64_C(0);
@@ -218079,11 +218079,11 @@ static lstr* f_b5d63200_printDocument(E_b5d63200_Doc v_document_22621, const S_b
               *&v_needsRemeasure_22626 = false;
               int64_t t2255 = narra_wrap_sub(((*v_options_22622)).f_printWidth, (v_writer_22625).f_column);
               int64_t v_remaining_22634 = t2255;
-              bool t2256 = A_Array_9ce4722e_get((v_arena_22623).f_forced, v_node_22629, "src/tools/fmtdoc.nra:554:24");
+              bool t2256 = A_Array_9ce4722e_get((v_arena_22623).f_forced, v_node_22629, "src/tools/fmtdoc.nra:555:24");
               bool t2257 = (!t2256);
               if (t2257) {
-                A_Array_e7fe1e37* t2258 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:555:56");
-                int64_t t2259 = A_Array_e7fe1e37_get(t2258, INT64_C(0), "src/tools/fmtdoc.nra:555:62");
+                A_Array_e7fe1e37* t2258 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:556:56");
+                int64_t t2259 = A_Array_e7fe1e37_get(t2258, INT64_C(0), "src/tools/fmtdoc.nra:556:62");
                 bool t2260 = f_b5d63200_fits(&v_printer_22624, &v_arena_22623, t2259, INT64_C(0), v_remaining_22634);
                 t2257 = t2260;
               }
@@ -218092,43 +218092,43 @@ static lstr* f_b5d63200_printDocument(E_b5d63200_Doc v_document_22621, const S_b
                 *&v_groupMode_22633 = INT64_C(0);
               }
             }
-            A_Array_e7fe1e37* t2262 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:560:69");
-            int64_t t2263 = A_Array_e7fe1e37_get(t2262, INT64_C(0), "src/tools/fmtdoc.nra:560:75");
+            A_Array_e7fe1e37* t2262 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:561:69");
+            int64_t t2263 = A_Array_e7fe1e37_get(t2262, INT64_C(0), "src/tools/fmtdoc.nra:561:75");
             f_b5d63200_pushCommand(&v_printer_22624, v_indent_22627, v_groupMode_22633, t2263);
-            int64_t t2264 = A_Array_e7fe1e37_get((v_arena_22623).f_ids, v_node_22629, "src/tools/fmtdoc.nra:561:20");
+            int64_t t2264 = A_Array_e7fe1e37_get((v_arena_22623).f_ids, v_node_22629, "src/tools/fmtdoc.nra:562:20");
             int64_t t2265 = narra_wrap_neg(INT64_C(1));
             bool t2266 = (t2264 != t2265);
             if (t2266) {
-              int64_t t2267 = A_Array_e7fe1e37_get((v_arena_22623).f_ids, v_node_22629, "src/tools/fmtdoc.nra:562:37");
+              int64_t t2267 = A_Array_e7fe1e37_get((v_arena_22623).f_ids, v_node_22629, "src/tools/fmtdoc.nra:563:37");
               M_Map_16683c1c_set(&(&v_printer_22624)->f_groupModes, t2267, v_groupMode_22633);
             }
           } else {
             bool t2268 = (v_kind_22630 == INT64_C(7));
             if (t2268) {
               int64_t v_groupMode_22635 = v_mode_22628;
-              int64_t t2269 = A_Array_e7fe1e37_get((v_arena_22623).f_ids, v_node_22629, "src/tools/fmtdoc.nra:566:20");
+              int64_t t2269 = A_Array_e7fe1e37_get((v_arena_22623).f_ids, v_node_22629, "src/tools/fmtdoc.nra:567:20");
               int64_t t2270 = narra_wrap_neg(INT64_C(1));
               bool t2271 = (t2269 != t2270);
               if (t2271) {
-                int64_t t2272 = A_Array_e7fe1e37_get((v_arena_22623).f_ids, v_node_22629, "src/tools/fmtdoc.nra:567:53");
+                int64_t t2272 = A_Array_e7fe1e37_get((v_arena_22623).f_ids, v_node_22629, "src/tools/fmtdoc.nra:568:53");
                 int64_t t2273 = f_b5d63200_findGroupMode(&v_printer_22624, t2272);
                 *&v_groupMode_22635 = t2273;
               }
               bool t2274 = (v_groupMode_22635 == INT64_C(1));
               if (t2274) {
-                A_Array_e7fe1e37* t2275 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:570:66");
-                int64_t t2276 = A_Array_e7fe1e37_get(t2275, INT64_C(0), "src/tools/fmtdoc.nra:570:72");
+                A_Array_e7fe1e37* t2275 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:571:66");
+                int64_t t2276 = A_Array_e7fe1e37_get(t2275, INT64_C(0), "src/tools/fmtdoc.nra:571:72");
                 f_b5d63200_pushCommand(&v_printer_22624, v_indent_22627, v_mode_22628, t2276);
               } else {
-                A_Array_e7fe1e37* t2277 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:572:66");
-                int64_t t2278 = A_Array_e7fe1e37_get(t2277, INT64_C(1), "src/tools/fmtdoc.nra:572:72");
+                A_Array_e7fe1e37* t2277 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:573:66");
+                int64_t t2278 = A_Array_e7fe1e37_get(t2277, INT64_C(1), "src/tools/fmtdoc.nra:573:72");
                 f_b5d63200_pushCommand(&v_printer_22624, v_indent_22627, v_mode_22628, t2278);
               }
             } else {
               bool t2279 = (v_kind_22630 == INT64_C(8));
               if (t2279) {
-                A_Array_e7fe1e37* t2280 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:575:62");
-                int64_t t2281 = A_Array_e7fe1e37_get(t2280, INT64_C(0), "src/tools/fmtdoc.nra:575:68");
+                A_Array_e7fe1e37* t2280 = A_Array_803a839a_get((v_arena_22623).f_children, v_node_22629, "src/tools/fmtdoc.nra:576:62");
+                int64_t t2281 = A_Array_e7fe1e37_get(t2280, INT64_C(0), "src/tools/fmtdoc.nra:576:68");
                 f_b5d63200_addSuffix(&v_printer_22624, v_indent_22627, v_mode_22628, t2281, false);
               } else {
                 bool t2282 = (v_kind_22630 == INT64_C(11));
@@ -218227,28 +218227,28 @@ static void f_b5d63200_openFrame(S_b5d63200_Reader* v_reader_22636, int64_t v_li
     lstr* t6049 = (&L1384);
     lstr_retain(t6049);
     int64_t t6050 = ((*v_reader_22636)).f_depth;
-    lstr** t6051 = A_Array_5fce1d7c_at(&(v_reader_22636)->f_heads, t6050, "src/tools/fmtdoc.nra:634:17");
+    lstr** t6051 = A_Array_5fce1d7c_at(&(v_reader_22636)->f_heads, t6050, "src/tools/fmtdoc.nra:635:17");
     lstr** t6052 = t6051;
     lstr_release((*t6052));
     *t6052 = t6049;
     int64_t t6053 = narra_wrap_neg(INT64_C(1));
     int64_t t6054 = ((*v_reader_22636)).f_depth;
-    int64_t* t6055 = A_Array_e7fe1e37_at(&(v_reader_22636)->f_ids, t6054, "src/tools/fmtdoc.nra:635:15");
+    int64_t* t6055 = A_Array_e7fe1e37_at(&(v_reader_22636)->f_ids, t6054, "src/tools/fmtdoc.nra:636:15");
     *t6055 = t6053;
     int64_t t6056 = ((*v_reader_22636)).f_depth;
-    bool* t6057 = A_Array_9ce4722e_at(&(v_reader_22636)->f_hasIds, t6056, "src/tools/fmtdoc.nra:636:18");
+    bool* t6057 = A_Array_9ce4722e_at(&(v_reader_22636)->f_hasIds, t6056, "src/tools/fmtdoc.nra:637:18");
     *t6057 = false;
     A_Array_1d5ceef7* t6058 = A_Array_1d5ceef7_new(0);
     int64_t t6059 = ((*v_reader_22636)).f_depth;
-    A_Array_1d5ceef7** t6060 = A_Array_a017d6b7_at(&(v_reader_22636)->f_children, t6059, "src/tools/fmtdoc.nra:637:20");
+    A_Array_1d5ceef7** t6060 = A_Array_a017d6b7_at(&(v_reader_22636)->f_children, t6059, "src/tools/fmtdoc.nra:638:20");
     A_Array_1d5ceef7** t6061 = t6060;
     A_Array_1d5ceef7_release((*t6061));
     *t6061 = t6058;
     int64_t t6062 = ((*v_reader_22636)).f_depth;
-    int64_t* t6063 = A_Array_e7fe1e37_at(&(v_reader_22636)->f_lines, t6062, "src/tools/fmtdoc.nra:638:17");
+    int64_t* t6063 = A_Array_e7fe1e37_at(&(v_reader_22636)->f_lines, t6062, "src/tools/fmtdoc.nra:639:17");
     *t6063 = v_line_22637;
     int64_t t6064 = ((*v_reader_22636)).f_depth;
-    int64_t* t6065 = A_Array_e7fe1e37_at(&(v_reader_22636)->f_columns, t6064, "src/tools/fmtdoc.nra:639:19");
+    int64_t* t6065 = A_Array_e7fe1e37_at(&(v_reader_22636)->f_columns, t6064, "src/tools/fmtdoc.nra:640:19");
     *t6065 = v_column_22638;
   } else {
     lstr* t6066 = (&L1385);
@@ -218279,7 +218279,7 @@ static void f_b5d63200_addDocument(S_b5d63200_Reader* v_reader_22639, E_b5d63200
     retain_E_b5d63200_Doc(t6173);
     int64_t t6174 = narra_wrap_sub(((*v_reader_22639)).f_depth, INT64_C(1));
     int64_t t6175 = t6174;
-    A_Array_1d5ceef7** t6176 = A_Array_a017d6b7_at(&(v_reader_22639)->f_children, t6175, "src/tools/fmtdoc.nra:655:40");
+    A_Array_1d5ceef7** t6176 = A_Array_a017d6b7_at(&(v_reader_22639)->f_children, t6175, "src/tools/fmtdoc.nra:656:40");
     A_Array_1d5ceef7_push(t6176, t6173);
   }
 }
@@ -218333,7 +218333,7 @@ static E_Result_7b4c2e12 f_b5d63200_readString(lstr* v_source_22645, int64_t v_s
   while (1) {
     bool t6179 = (v_offset_22650 < v_length_22651);
     if (!t6179) break;
-    int64_t v_byte_22652 = narra_str_byte_at(v_source_22645, v_offset_22650, "src/tools/fmtdoc.nra:687:28");
+    int64_t v_byte_22652 = narra_str_byte_at(v_source_22645, v_offset_22650, "src/tools/fmtdoc.nra:688:28");
     bool t6180 = (v_byte_22652 == INT64_C(34));
     if (t6180) {
       int64_t t6181 = narra_wrap_add(v_offset_22650, INT64_C(1));
@@ -218356,7 +218356,7 @@ static E_Result_7b4c2e12 f_b5d63200_readString(lstr* v_source_22645, int64_t v_s
     bool t6189 = t6187;
     if (t6189) {
       int64_t t6190 = narra_wrap_add(v_offset_22650, INT64_C(1));
-      int64_t v_escaped_22653 = narra_str_byte_at(v_source_22645, t6190, "src/tools/fmtdoc.nra:695:33");
+      int64_t v_escaped_22653 = narra_str_byte_at(v_source_22645, t6190, "src/tools/fmtdoc.nra:696:33");
       bool t6191 = (v_escaped_22653 == INT64_C(110));
       if (t6191) {
         lstr* t6192 = lstr_from_int(v_line_22647);
@@ -218411,19 +218411,19 @@ static E_Result_ef1a01e6 f_b5d63200_closeFrame(S_b5d63200_Reader* v_reader_22654
   int64_t* t6078 = &(v_reader_22654)->f_depth;
   int64_t t6079 = narra_wrap_sub((*t6078), t6077);
   *t6078 = t6079;
-  lstr* t6080 = A_Array_5fce1d7c_get(((*v_reader_22654)).f_heads, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:719:28");
+  lstr* t6080 = A_Array_5fce1d7c_get(((*v_reader_22654)).f_heads, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:720:28");
   lstr* t6081 = t6080;
   lstr_retain(t6081);
   lstr* v_head_22657 = t6081;
-  A_Array_1d5ceef7* t6082 = A_Array_a017d6b7_get(((*v_reader_22654)).f_children, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:720:32");
+  A_Array_1d5ceef7* t6082 = A_Array_a017d6b7_get(((*v_reader_22654)).f_children, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:721:32");
   A_Array_1d5ceef7* t6083 = t6082;
   A_Array_1d5ceef7_retain(t6083);
   A_Array_1d5ceef7* v_parts_22658 = t6083;
-  int64_t t6084 = A_Array_e7fe1e37_get(((*v_reader_22654)).f_ids, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:721:24");
+  int64_t t6084 = A_Array_e7fe1e37_get(((*v_reader_22654)).f_ids, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:722:24");
   int64_t v_id_22659 = t6084;
-  int64_t t6085 = A_Array_e7fe1e37_get(((*v_reader_22654)).f_lines, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:722:33");
+  int64_t t6085 = A_Array_e7fe1e37_get(((*v_reader_22654)).f_lines, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:723:33");
   int64_t v_startLine_22660 = t6085;
-  int64_t t6086 = A_Array_e7fe1e37_get(((*v_reader_22654)).f_columns, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:723:37");
+  int64_t t6086 = A_Array_e7fe1e37_get(((*v_reader_22654)).f_columns, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:724:37");
   int64_t v_startColumn_22661 = t6086;
   int64_t v_count_22662 = (v_parts_22658)->len;
   bool t6087 = lstr_eq(v_head_22657, (&L1388));
@@ -218455,12 +218455,12 @@ static E_Result_ef1a01e6 f_b5d63200_closeFrame(S_b5d63200_Reader* v_reader_22654
     int64_t t6098 = INT64_C(1);
     int64_t t6099 = v_count_22662;
     for (int64_t v_index_22664 = t6098; v_index_22664 < t6099; v_index_22664++) {
-      E_b5d63200_Doc t6100 = A_Array_1d5ceef7_get(v_parts_22658, v_index_22664, "src/tools/fmtdoc.nra:734:38");
+      E_b5d63200_Doc t6100 = A_Array_1d5ceef7_get(v_parts_22658, v_index_22664, "src/tools/fmtdoc.nra:735:38");
       E_b5d63200_Doc t6101 = t6100;
       retain_E_b5d63200_Doc(t6101);
       A_Array_1d5ceef7_push(&v_rest_22663, t6101);
     }
-    E_b5d63200_Doc t6102 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:736:25");
+    E_b5d63200_Doc t6102 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:737:25");
     E_b5d63200_Doc t6103 = f_b5d63200_join(t6102, v_rest_22663);
     E_Result_ef1a01e6 t6104 = ((E_Result_ef1a01e6){.tag = 0, .u.v_Ok = {.f_value = t6103}});
     E_Result_ef1a01e6 t6105 = t6104;
@@ -218496,7 +218496,7 @@ static E_Result_ef1a01e6 f_b5d63200_closeFrame(S_b5d63200_Reader* v_reader_22654
     }
     bool t6114 = lstr_eq(v_head_22657, (&L1396));
     if (t6114) {
-      E_b5d63200_Doc t6115 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:743:33");
+      E_b5d63200_Doc t6115 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:744:33");
       E_b5d63200_Doc t6116 = t6115;
       retain_E_b5d63200_Doc(t6116);
       Q_b5d63200_Doc* q6117 = narra_alloc(sizeof(Q_b5d63200_Doc));
@@ -218511,7 +218511,7 @@ static E_Result_ef1a01e6 f_b5d63200_closeFrame(S_b5d63200_Reader* v_reader_22654
     }
     bool t6121 = lstr_eq(v_head_22657, (&L1397));
     if (t6121) {
-      E_b5d63200_Doc t6122 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:746:32");
+      E_b5d63200_Doc t6122 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:747:32");
       E_b5d63200_Doc t6123 = t6122;
       retain_E_b5d63200_Doc(t6123);
       int64_t t6124 = narra_wrap_neg(INT64_C(1));
@@ -218528,7 +218528,7 @@ static E_Result_ef1a01e6 f_b5d63200_closeFrame(S_b5d63200_Reader* v_reader_22654
     }
     bool t6129 = lstr_eq(v_head_22657, (&L1398));
     if (t6129) {
-      E_b5d63200_Doc t6130 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:749:37");
+      E_b5d63200_Doc t6130 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:750:37");
       E_b5d63200_Doc t6131 = t6130;
       retain_E_b5d63200_Doc(t6131);
       Q_b5d63200_Doc* q6132 = narra_alloc(sizeof(Q_b5d63200_Doc));
@@ -218541,7 +218541,7 @@ static E_Result_ef1a01e6 f_b5d63200_closeFrame(S_b5d63200_Reader* v_reader_22654
       lstr_release(v_head_22657);
       return t6135;
     }
-    bool t6136 = A_Array_9ce4722e_get(((*v_reader_22654)).f_hasIds, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:751:23");
+    bool t6136 = A_Array_9ce4722e_get(((*v_reader_22654)).f_hasIds, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:752:23");
     bool t6137 = (!t6136);
     if (t6137) {
       E_Result_ef1a01e6 t6138 = f_b5d63200_failAt(v_startLine_22660, v_startColumn_22661, (&L1399));
@@ -218550,7 +218550,7 @@ static E_Result_ef1a01e6 f_b5d63200_closeFrame(S_b5d63200_Reader* v_reader_22654
       lstr_release(v_head_22657);
       return t6139;
     }
-    E_b5d63200_Doc t6140 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:754:30");
+    E_b5d63200_Doc t6140 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:755:30");
     E_b5d63200_Doc t6141 = t6140;
     retain_E_b5d63200_Doc(t6141);
     Q_b5d63200_Doc* q6142 = narra_alloc(sizeof(Q_b5d63200_Doc));
@@ -218582,7 +218582,7 @@ static E_Result_ef1a01e6 f_b5d63200_closeFrame(S_b5d63200_Reader* v_reader_22654
     }
     bool t6152 = lstr_eq(v_head_22657, (&L1403));
     if (t6152) {
-      bool t6153 = A_Array_9ce4722e_get(((*v_reader_22654)).f_hasIds, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:760:47");
+      bool t6153 = A_Array_9ce4722e_get(((*v_reader_22654)).f_hasIds, ((*v_reader_22654)).f_depth, "src/tools/fmtdoc.nra:761:47");
       t6152 = (!t6153);
     }
     bool t6154 = t6152;
@@ -218593,10 +218593,10 @@ static E_Result_ef1a01e6 f_b5d63200_closeFrame(S_b5d63200_Reader* v_reader_22654
       lstr_release(v_head_22657);
       return t6156;
     }
-    E_b5d63200_Doc t6157 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:763:32");
+    E_b5d63200_Doc t6157 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(0), "src/tools/fmtdoc.nra:764:32");
     E_b5d63200_Doc t6158 = t6157;
     retain_E_b5d63200_Doc(t6158);
-    E_b5d63200_Doc t6159 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(1), "src/tools/fmtdoc.nra:763:42");
+    E_b5d63200_Doc t6159 = A_Array_1d5ceef7_get(v_parts_22658, INT64_C(1), "src/tools/fmtdoc.nra:764:42");
     E_b5d63200_Doc t6160 = t6159;
     retain_E_b5d63200_Doc(t6160);
     Q_b5d63200_Doc* q6161 = narra_alloc(sizeof(Q_b5d63200_Doc));
@@ -218634,7 +218634,7 @@ static E_Option_e13cf2e3 f_b5d63200_readWord(S_b5d63200_Reader* v_reader_22665, 
   bool t6221 = (((*v_reader_22665)).f_depth > INT64_C(0));
   if (t6221) {
     int64_t t6222 = narra_wrap_sub(((*v_reader_22665)).f_depth, INT64_C(1));
-    lstr* t6223 = A_Array_5fce1d7c_get(((*v_reader_22665)).f_heads, t6222, "src/tools/fmtdoc.nra:777:39");
+    lstr* t6223 = A_Array_5fce1d7c_get(((*v_reader_22665)).f_heads, t6222, "src/tools/fmtdoc.nra:778:39");
     t6221 = lstr_eq(t6223, (&L1413));
   }
   bool t6224 = t6221;
@@ -218643,7 +218643,7 @@ static E_Option_e13cf2e3 f_b5d63200_readWord(S_b5d63200_Reader* v_reader_22665, 
     lstr_retain(t6225);
     int64_t t6226 = narra_wrap_sub(((*v_reader_22665)).f_depth, INT64_C(1));
     int64_t t6227 = t6226;
-    lstr** t6228 = A_Array_5fce1d7c_at(&(v_reader_22665)->f_heads, t6227, "src/tools/fmtdoc.nra:778:17");
+    lstr** t6228 = A_Array_5fce1d7c_at(&(v_reader_22665)->f_heads, t6227, "src/tools/fmtdoc.nra:779:17");
     lstr** t6229 = t6228;
     lstr_release((*t6229));
     *t6229 = t6225;
@@ -218653,17 +218653,17 @@ static E_Option_e13cf2e3 f_b5d63200_readWord(S_b5d63200_Reader* v_reader_22665, 
   bool t6231 = (((*v_reader_22665)).f_depth > INT64_C(0));
   if (t6231) {
     int64_t t6232 = narra_wrap_sub(((*v_reader_22665)).f_depth, INT64_C(1));
-    bool t6233 = A_Array_9ce4722e_get(((*v_reader_22665)).f_hasIds, t6232, "src/tools/fmtdoc.nra:783:21");
+    bool t6233 = A_Array_9ce4722e_get(((*v_reader_22665)).f_hasIds, t6232, "src/tools/fmtdoc.nra:784:21");
     t6231 = (!t6233);
   }
   bool t6234 = t6231;
   if (t6234) {
     int64_t t6235 = narra_wrap_sub(((*v_reader_22665)).f_depth, INT64_C(1));
-    lstr* t6236 = A_Array_5fce1d7c_get(((*v_reader_22665)).f_heads, t6235, "src/tools/fmtdoc.nra:784:20");
+    lstr* t6236 = A_Array_5fce1d7c_get(((*v_reader_22665)).f_heads, t6235, "src/tools/fmtdoc.nra:785:20");
     bool t6237 = lstr_eq(t6236, (&L1414));
     if (!t6237) {
       int64_t t6238 = narra_wrap_sub(((*v_reader_22665)).f_depth, INT64_C(1));
-      lstr* t6239 = A_Array_5fce1d7c_get(((*v_reader_22665)).f_heads, t6238, "src/tools/fmtdoc.nra:785:21");
+      lstr* t6239 = A_Array_5fce1d7c_get(((*v_reader_22665)).f_heads, t6238, "src/tools/fmtdoc.nra:786:21");
       t6237 = lstr_eq(t6239, (&L1415));
     }
     t6234 = t6237;
@@ -218698,11 +218698,11 @@ static E_Option_e13cf2e3 f_b5d63200_readWord(S_b5d63200_Reader* v_reader_22665, 
     }
     int64_t t6252 = narra_wrap_sub(((*v_reader_22665)).f_depth, INT64_C(1));
     int64_t t6253 = t6252;
-    int64_t* t6254 = A_Array_e7fe1e37_at(&(v_reader_22665)->f_ids, t6253, "src/tools/fmtdoc.nra:791:15");
+    int64_t* t6254 = A_Array_e7fe1e37_at(&(v_reader_22665)->f_ids, t6253, "src/tools/fmtdoc.nra:792:15");
     *t6254 = (v_number_22669).u.v_Ok.f_value;
     int64_t t6255 = narra_wrap_sub(((*v_reader_22665)).f_depth, INT64_C(1));
     int64_t t6256 = t6255;
-    bool* t6257 = A_Array_9ce4722e_at(&(v_reader_22665)->f_hasIds, t6256, "src/tools/fmtdoc.nra:792:18");
+    bool* t6257 = A_Array_9ce4722e_at(&(v_reader_22665)->f_hasIds, t6256, "src/tools/fmtdoc.nra:793:18");
     *t6257 = true;
     E_Option_e13cf2e3 t6258 = ((E_Option_e13cf2e3){.tag = 1});
     release_E_Result_6ed4633a(v_number_22669);
@@ -218758,7 +218758,7 @@ static E_Result_ef1a01e6 f_b5d63200_readDocument(lstr* v_source_22671) {
   while (1) {
     bool t2116 = (v_offset_22674 < v_length_22673);
     if (!t2116) break;
-    int64_t v_byte_22677 = narra_str_byte_at(v_source_22671, v_offset_22674, "src/tools/fmtdoc.nra:825:28");
+    int64_t v_byte_22677 = narra_str_byte_at(v_source_22671, v_offset_22674, "src/tools/fmtdoc.nra:826:28");
     int64_t t2117 = narra_wrap_sub(v_offset_22674, v_lineStart_22676);
     int64_t t2118 = narra_wrap_add(t2117, INT64_C(1));
     int64_t v_column_22678 = t2118;
@@ -218794,7 +218794,7 @@ static E_Result_ef1a01e6 f_b5d63200_readDocument(lstr* v_source_22671) {
           while (1) {
             bool t2133 = (v_offset_22674 < v_length_22673);
             if (t2133) {
-              t2133 = (narra_str_byte_at(v_source_22671, v_offset_22674, "src/tools/fmtdoc.nra:835:43") != INT64_C(10));
+              t2133 = (narra_str_byte_at(v_source_22671, v_offset_22674, "src/tools/fmtdoc.nra:836:43") != INT64_C(10));
             }
             bool t2134 = t2133;
             if (!t2134) break;
@@ -218880,7 +218880,7 @@ static E_Result_ef1a01e6 f_b5d63200_readDocument(lstr* v_source_22671) {
                   while (1) {
                     bool t2167 = (v_offset_22674 < v_length_22673);
                     if (t2167) {
-                      bool t2168 = f_b5d63200_isWordByte(narra_str_byte_at(v_source_22671, v_offset_22674, "src/tools/fmtdoc.nra:860:54"));
+                      bool t2168 = f_b5d63200_isWordByte(narra_str_byte_at(v_source_22671, v_offset_22674, "src/tools/fmtdoc.nra:861:54"));
                       t2167 = t2168;
                     }
                     bool t2169 = t2167;
@@ -218930,9 +218930,9 @@ static E_Result_ef1a01e6 f_b5d63200_readDocument(lstr* v_source_22671) {
   bool t2185 = ((v_reader_22672).f_depth > INT64_C(0));
   if (t2185) {
     int64_t t2186 = narra_wrap_sub((v_reader_22672).f_depth, INT64_C(1));
-    int64_t t2187 = A_Array_e7fe1e37_get((v_reader_22672).f_lines, t2186, "src/tools/fmtdoc.nra:872:31");
+    int64_t t2187 = A_Array_e7fe1e37_get((v_reader_22672).f_lines, t2186, "src/tools/fmtdoc.nra:873:31");
     int64_t t2188 = narra_wrap_sub((v_reader_22672).f_depth, INT64_C(1));
-    int64_t t2189 = A_Array_e7fe1e37_get((v_reader_22672).f_columns, t2188, "src/tools/fmtdoc.nra:872:65");
+    int64_t t2189 = A_Array_e7fe1e37_get((v_reader_22672).f_columns, t2188, "src/tools/fmtdoc.nra:873:65");
     E_Result_ef1a01e6 t2190 = f_b5d63200_failAt(t2187, t2189, (&L397));
     E_Result_ef1a01e6 t2191 = t2190;
     release_S_b5d63200_Reader(&(v_reader_22672));
@@ -218945,7 +218945,7 @@ static E_Result_ef1a01e6 f_b5d63200_readDocument(lstr* v_source_22671) {
     release_S_b5d63200_Reader(&(v_reader_22672));
     return t2194;
   }
-  E_b5d63200_Doc t2195 = A_Array_1d5ceef7_get((v_reader_22672).f_result, INT64_C(0), "src/tools/fmtdoc.nra:877:26");
+  E_b5d63200_Doc t2195 = A_Array_1d5ceef7_get((v_reader_22672).f_result, INT64_C(0), "src/tools/fmtdoc.nra:878:26");
   E_b5d63200_Doc t2196 = t2195;
   retain_E_b5d63200_Doc(t2196);
   E_Result_ef1a01e6 t2197 = ((E_Result_ef1a01e6){.tag = 0, .u.v_Ok = {.f_value = t2196}});
@@ -218962,7 +218962,7 @@ static int64_t f_b5d63200_runFmtDoc(A_Array_5fce1d7c* v_arguments_22686) {
     int64_t t486 = INT64_C(2);
     return t486;
   }
-  lstr* t487 = A_Array_5fce1d7c_get(v_arguments_22686, INT64_C(2), "src/tools/fmtdoc.nra:885:37");
+  lstr* t487 = A_Array_5fce1d7c_get(v_arguments_22686, INT64_C(2), "src/tools/fmtdoc.nra:886:37");
   lstr* t488 = NULL;
   lstr* t489 = NULL;
   bool t490 = narra_fs_read(t487, &t488, &t489);
@@ -218997,7 +218997,7 @@ static int64_t f_b5d63200_runFmtDoc(A_Array_5fce1d7c* v_arguments_22686) {
       A_Array_5fce1d7c* t501 = f_6a324f15_splitString(t500, (&L142));
       A_Array_5fce1d7c* v_words_22692 = t501;
       lstr_release(t500);
-      lstr* t502 = A_Array_5fce1d7c_get(v_words_22692, INT64_C(0), "src/tools/fmtdoc.nra:896:25");
+      lstr* t502 = A_Array_5fce1d7c_get(v_words_22692, INT64_C(0), "src/tools/fmtdoc.nra:897:25");
       lstr* t503 = t502;
       lstr_retain(t503);
       lstr* v_name_22693 = t503;
@@ -219024,7 +219024,7 @@ static int64_t f_b5d63200_runFmtDoc(A_Array_5fce1d7c* v_arguments_22686) {
             release_E_Result_318dd3bc(v_read_22687);
             return t509;
           }
-          lstr* t510 = A_Array_5fce1d7c_get(v_words_22692, INT64_C(1), "src/tools/fmtdoc.nra:904:39");
+          lstr* t510 = A_Array_5fce1d7c_get(v_words_22692, INT64_C(1), "src/tools/fmtdoc.nra:905:39");
           int64_t t511 = 0;
           lstr* t512 = NULL;
           bool t513 = narra_int_parse(t510, INT64_C(10), &t511, &t512);
@@ -230558,7 +230558,7 @@ static E_b5d63200_Doc f_75446b89_printJump(const S_a499ac96_Printer* v_printer_2
         if (t56566) {
           continue;
         }
-        S_7903810f_Comment t56567 = A_Array_9985d6f6_get((((*v_printer_24004)).f_trivia).f_comments, (v_item_24010).f_comment, "src/tools/fmt.nra:1276:46");
+        S_7903810f_Comment t56567 = A_Array_9985d6f6_get((((*v_printer_24004)).f_trivia).f_comments, (v_item_24010).f_comment, "src/tools/fmt.nra:1277:46");
         S_7903810f_Comment t56568 = t56567;
         retain_S_7903810f_Comment(&(t56568));
         S_7903810f_Comment v_comment_24011 = t56568;
@@ -230910,7 +230910,7 @@ static int64_t f_75446b89_findKeywordOffset(lstr* v_source_24054, int64_t v_star
   while (1) {
     bool t67715 = (v_index_24057 < v_length_24056);
     if (!t67715) break;
-    int64_t v_byte_24058 = narra_str_byte_at(v_source_24054, v_index_24057, "src/tools/fmt.nra:1423:28");
+    int64_t v_byte_24058 = narra_str_byte_at(v_source_24054, v_index_24057, "src/tools/fmt.nra:1424:28");
     bool t67716 = (v_byte_24058 == INT64_C(47));
     if (t67716) {
       int64_t t67717 = narra_wrap_add(v_index_24057, INT64_C(1));
@@ -230922,7 +230922,7 @@ static int64_t f_75446b89_findKeywordOffset(lstr* v_source_24054, int64_t v_star
       while (1) {
         bool t67720 = (v_index_24057 < v_length_24056);
         if (t67720) {
-          t67720 = (narra_str_byte_at(v_source_24054, v_index_24057, "src/tools/fmt.nra:1425:42") != INT64_C(10));
+          t67720 = (narra_str_byte_at(v_source_24054, v_index_24057, "src/tools/fmt.nra:1426:42") != INT64_C(10));
         }
         bool t67721 = t67720;
         if (!t67721) break;
@@ -230947,7 +230947,7 @@ static int64_t f_75446b89_findKeywordOffset(lstr* v_source_24054, int64_t v_star
         while (1) {
           bool t67732 = (v_index_24057 < v_length_24056);
           if (t67732) {
-            bool t67733 = (narra_str_byte_at(v_source_24054, v_index_24057, "src/tools/fmt.nra:1431:39") == INT64_C(42));
+            bool t67733 = (narra_str_byte_at(v_source_24054, v_index_24057, "src/tools/fmt.nra:1432:39") == INT64_C(42));
             if (t67733) {
               int64_t t67734 = narra_wrap_add(v_index_24057, INT64_C(1));
               int64_t t67735 = f_75446b89_getByteAt(v_source_24054, t67734);
@@ -231094,7 +231094,7 @@ static S_75446b89_LabelComments f_75446b89_takeLabelComments(const S_a499ac96_Pr
     A_Array_e7fe1e37_retain(t63414);
     for (int64_t i63415 = 0; i63415 < t63414->len; i63415++) {
       int64_t v_index_24074 = t63414->items[i63415];
-      S_7903810f_Comment t63416 = A_Array_9985d6f6_get((((*v_printer_24064)).f_trivia).f_comments, v_index_24074, "src/tools/fmt.nra:1491:46");
+      S_7903810f_Comment t63416 = A_Array_9985d6f6_get((((*v_printer_24064)).f_trivia).f_comments, v_index_24074, "src/tools/fmt.nra:1492:46");
       S_7903810f_Comment t63417 = t63416;
       retain_S_7903810f_Comment(&(t63417));
       S_7903810f_Comment v_comment_24075 = t63417;
@@ -231389,7 +231389,7 @@ static E_b5d63200_Doc f_75446b89_printFor(const S_a499ac96_Printer* v_printer_24
   bool t56438 = t56437;
   if (t56438) {
     {
-      E_3add178c_Stmt t56439 = A_Array_6a3f6661_get(((*v_body_24111)).f_statements, INT64_C(0), "src/tools/fmt.nra:1617:22");
+      E_3add178c_Stmt t56439 = A_Array_6a3f6661_get(((*v_body_24111)).f_statements, INT64_C(0), "src/tools/fmt.nra:1618:22");
       E_3add178c_Stmt t56440 = t56439;
       retain_E_3add178c_Stmt(t56440);
       E_3add178c_Stmt t56441 = t56440;
@@ -231424,7 +231424,7 @@ static E_b5d63200_Doc f_75446b89_printFor(const S_a499ac96_Printer* v_printer_24
           int64_t t56452 = INT64_C(1);
           int64_t t56453 = (((*v_body_24111)).f_statements)->len;
           for (int64_t v_index_24124 = t56452; v_index_24124 < t56453; v_index_24124++) {
-            E_3add178c_Stmt t56454 = A_Array_6a3f6661_get(((*v_body_24111)).f_statements, v_index_24124, "src/tools/fmt.nra:1635:52");
+            E_3add178c_Stmt t56454 = A_Array_6a3f6661_get(((*v_body_24111)).f_statements, v_index_24124, "src/tools/fmt.nra:1636:52");
             E_3add178c_Stmt t56455 = t56454;
             retain_E_3add178c_Stmt(t56455);
             A_Array_6a3f6661_push(&v_rest_24123, t56455);
@@ -231685,7 +231685,7 @@ static S_a499ac96_HeaderComments f_75446b89_takeTernaryComments(const S_a499ac96
     int64_t t56239 = f_a499ac96_getCommentStartBefore(&(*v_printer_24136), v_startOffset_24142);
     int64_t v_commentStart_24143 = t56239;
     int64_t t56240 = narra_wrap_sub(v_startOffset_24142, INT64_C(1));
-    int64_t v_byte_24144 = narra_str_byte_at(((*v_printer_24136)).f_source, t56240, "src/tools/fmt.nra:1712:28");
+    int64_t v_byte_24144 = narra_str_byte_at(((*v_printer_24136)).f_source, t56240, "src/tools/fmt.nra:1713:28");
     bool t56241 = (v_commentStart_24143 >= INT64_C(0));
     if (t56241) {
       *&v_startOffset_24142 = v_commentStart_24143;
@@ -231718,7 +231718,7 @@ static S_a499ac96_HeaderComments f_75446b89_takeTernaryComments(const S_a499ac96
   bool v_hasLine_24146 = false;
   int64_t t56250 = (((*v_printer_24136)).f_commentStarts)->len;
   for (int64_t v_index_24147 = 0; v_index_24147 < t56250; v_index_24147++) {
-    int64_t t56251 = A_Array_e7fe1e37_get(((*v_printer_24136)).f_commentStarts, v_index_24147, "src/tools/fmt.nra:1724:47");
+    int64_t t56251 = A_Array_e7fe1e37_get(((*v_printer_24136)).f_commentStarts, v_index_24147, "src/tools/fmt.nra:1725:47");
     int64_t v_commentStart_24148 = t56251;
     bool t56252 = (v_commentStart_24148 >= v_startOffset_24142);
     if (t56252) {
@@ -231727,7 +231727,7 @@ static S_a499ac96_HeaderComments f_75446b89_takeTernaryComments(const S_a499ac96
     bool t56253 = t56252;
     if (t56253) {
       A_Array_e7fe1e37_push(&v_taken_24145, v_index_24147);
-      S_7903810f_Comment t56254 = A_Array_9985d6f6_get((((*v_printer_24136)).f_trivia).f_comments, v_index_24147, "src/tools/fmt.nra:1727:36");
+      S_7903810f_Comment t56254 = A_Array_9985d6f6_get((((*v_printer_24136)).f_trivia).f_comments, v_index_24147, "src/tools/fmt.nra:1728:36");
       E_7903810f_CommentKind t56255 = (t56254).f_kind;
       bool t56256 = (!(t56255.tag == 1));
       if (t56256) {
@@ -231750,7 +231750,7 @@ static S_a499ac96_HeaderComments f_75446b89_takeTernaryComments(const S_a499ac96
   A_Array_e7fe1e37_retain(t56261);
   for (int64_t i56262 = 0; i56262 < t56261->len; i56262++) {
     int64_t v_index_24150 = t56261->items[i56262];
-    S_7903810f_Comment t56263 = A_Array_9985d6f6_get((((*v_printer_24136)).f_trivia).f_comments, v_index_24150, "src/tools/fmt.nra:1737:69");
+    S_7903810f_Comment t56263 = A_Array_9985d6f6_get((((*v_printer_24136)).f_trivia).f_comments, v_index_24150, "src/tools/fmt.nra:1738:69");
     lstr* t56264 = narra_str_trim((t56263).f_text);
     E_b5d63200_Doc t56265 = f_75446b89_text(t56264);
     A_Array_1d5ceef7_push(&v_lines_24149, t56265);
@@ -231841,7 +231841,7 @@ static E_b5d63200_Doc f_75446b89_printTernaryChain(const S_a499ac96_Printer* v_p
 }
 
 static E_b5d63200_Doc f_75446b89_printTernaryBranch(const S_a499ac96_Printer* v_printer_24162, const S_3add178c_Block* v_block_24163) {
-  E_3add178c_Stmt t63352 = A_Array_6a3f6661_get(((*v_block_24163)).f_statements, INT64_C(0), "src/tools/fmt.nra:1777:37");
+  E_3add178c_Stmt t63352 = A_Array_6a3f6661_get(((*v_block_24163)).f_statements, INT64_C(0), "src/tools/fmt.nra:1778:37");
   E_3add178c_Stmt t63353 = t63352;
   retain_E_3add178c_Stmt(t63353);
   E_3add178c_Stmt v_statement_24164 = t63353;
@@ -231901,7 +231901,7 @@ static bool f_75446b89_isAfterOpenParenthesis(const S_a499ac96_Printer* v_printe
     int64_t t56195 = f_a499ac96_getCommentStartBefore(&(*v_printer_24167), v_index_24170);
     int64_t v_commentStart_24171 = t56195;
     int64_t t56196 = narra_wrap_sub(v_index_24170, INT64_C(1));
-    int64_t v_byte_24172 = narra_str_byte_at(v_source_24169, t56196, "src/tools/fmt.nra:1794:28");
+    int64_t v_byte_24172 = narra_str_byte_at(v_source_24169, t56196, "src/tools/fmt.nra:1795:28");
     bool t56197 = (v_commentStart_24171 >= INT64_C(0));
     if (t56197) {
       *&v_index_24170 = v_commentStart_24171;

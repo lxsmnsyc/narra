@@ -1,7 +1,7 @@
 ---
 id: batch-29
 title: "Batch 29: std/test/property, property-based testing"
-status: active
+status: done
 priority: should
 type: story
 story: 

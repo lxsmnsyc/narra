@@ -38,4 +38,4 @@ Batch-29 started from `feat/batch-28` at 0d83d780 and was rebased onto `main` at
 ## Still to do
 
 - [x] Rebased onto `main` after PR #170 merged.
-- [ ] Open the pull request. After it merges: set batch-29 to done in `main`'s roadmap and archive.
+- [x] PR #172 merged 2026-12-04; batch-29 set to done on `main`.

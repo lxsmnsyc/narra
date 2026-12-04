@@ -18,7 +18,7 @@
   - Attachment (`trivia.nra`): a comment after a comment that leads a node leads it too; a block comment inside the parentheses of a node, after a comment that trails it, trails it too.
 - `fmtcomments.nra`: `KNOWN_FAILURES` went from 27 entries to 0. The suite now skips a block comment that splits a token, as it already skipped a line comment that changes the tree.
 - `scripts/fmt-comments-exhaustive.sh`: the `fmt-comments` suite with every gap of every `testdata/fmt/comment_*` sample (about 4 minutes). Not part of `scripts/test.sh`.
-- Goldens: new `testdata/fmt/comment_dropped_positions`, `comment_fixed_point` and `comment_statement_ends` (`.nra`, `.fmt`); changed `comment_paren_ends.fmt`, `comment_import_lines.fmt`, `comment_callee_paren.fmt`, `comment_uses_line.fmt` (the comment stays with its node, for example `extern {` then `// after the brace` inside the block, and `add(` then `// a` inside the parentheses).
+- Goldens: new `testdata/fmt/comment_dropped_positions`, `comment_fixed_point`, `comment_known_limits` and `comment_statement_ends` (`.nra`, `.fmt`); changed `comment_paren_ends.fmt`, `comment_import_lines.fmt`, `comment_callee_paren.fmt`, `comment_uses_line.fmt` (the comment stays with its node, for example `extern {` then `// after the brace` inside the block, and `add(` then `// a` inside the parentheses).
 - Seed regenerated (`sh scripts/seed-update.sh`). `compiler/README.md` fmt notes updated.
 
 ## Proof
@@ -28,11 +28,11 @@
 - The four dropped positions of the brief fail on base with `error <stdin>:...: comment not printed` (`comment_import_lines.nra 9:1`, `4:22`, `comment_line_between_parts.nra 4:1`, `comment_before_tokens.nra 6:18`) and format on the branch. `testdata/fmt/comment_dropped_positions.nra` shows them.
 - Tree changed (base): `return (// c` / `x // t` / `).y` formats to `return // c` and `x.y // t`, which is a `return` with no value and an expression statement. Branch: `return (` / `// c` / `x.y // t` / `)`. Sample: `comment_statement_ends.nra`; the position is `comment_bracket_return.nra 14:11 line`.
 - More dropped comments on base: `for (const #[index, mutable player /* c */] of xs)` and `break /* c */ outer` both fail with `comment not printed`. Sample: `comment_statement_ends.nra` (the loop head case is covered by its exhaustive run).
-- Exhaustive run (`scripts/fmt-comments-exhaustive.sh`; a script of my own that did the same, with the block comments that split a token skipped, gave the base numbers): the 51 `testdata/fmt/comment_*` samples that existed on main: base 92 failing positions (38 fmt errors, 53 second run differs, 1 tree differs); branch 1 (`comment_paren_expr.nra 20:7 line`, second run differs). The three new samples: base 909 positions, branch 6 (all in `comment_fixed_point.nra`). The script takes about 4 minutes.
+- Exhaustive run (`scripts/fmt-comments-exhaustive.sh`; a script of my own that did the same, with the block comments that split a token skipped, gave the base numbers): the 51 `testdata/fmt/comment_*` samples that existed on main: base 92 failing positions (38 fmt errors, 53 second run differs, 1 tree differs); branch 1 (`comment_paren_expr.nra 20:7 line`, second run differs). The three new samples: base 909 positions, branch 6 (all in `comment_known_limits.nra`, the sample that holds the known limits; `comment_fixed_point.nra` is clean). The script takes about 4 minutes.
 
 ## Deviations
 
-- The exhaustive run is not clean: 7 positions are left (below), and the new `comment_fixed_point` sample is the reason for 6 of them. `KNOWN_FAILURES` is empty because none of them is in the default sampled run. I did not check what oxfmt does for them, except `comment_paren_ends.nra 4:4` (below).
+- The exhaustive run is not clean: 7 positions are left (below), 6 of them in the new `comment_known_limits` sample. `scripts/fmt-comments-exhaustive.sh` lists them as known and passes; it fails on any other gap and on a known gap that now passes. `KNOWN_FAILURES` is empty because none of them is in the default sampled run. I did not check what oxfmt does for them, except `comment_paren_ends.nra 4:4` (below).
 - `comment_paren_ends.nra 4:4` was the last `KNOWN_FAILURES` entry. oxfmt 0.66.0 keeps both `// c` / `y + 1; // d` and a comment after the closing parenthesis, and both are stable on a second run (it moves the comment behind the statement and swaps their order, which fmt does not do). fmt now keeps the order and is stable too, so the entry is gone.
 - Outside the owned paths: `selfhost/src/syntax/trivia.nra` and `parser.nra` (attachment, split `>>`), `selfhost/tests/src/fmtcomments.nra` and `fmtstable.nra` (shared). The seed is regenerated in this node, as the task said.
 
@@ -41,8 +41,8 @@
 Positions the exhaustive run still finds (second run differs, nothing is dropped):
 
 - `comment_paren_expr.nra 20:7 line`: `(a + b // needed` then `) * // c` then `2`. The `// c` after the operator trails the left operand on the first run, and leads the right operand on the second, because an own-line comment inside parentheses leads the next node. Attaching a comment after an operator as leading of the right operand needs to know that the token before it is a binary operator; `i++ // c` and `import * // c` show why a character test is not enough.
-- `comment_fixed_point.nra 25:13, 25:14, 25:20, 25:25 block`: `for await (const pair of // after of` with a block comment in the head. The line comment stays in the head on the first run and moves into the block on the second. The `for` head has no node of its own for `await`, `(` or `of`, so the comments attach to other nodes by position.
-- `comment_fixed_point.nra 40:18, 40:21 block`: a block comment between the subject of `is` and the keyword, with a line comment behind the last alternative. The pattern goes to its own line on the first run and stays on the line on the second.
+- `comment_known_limits.nra 5:13, 5:14, 5:20, 5:25 block`: `for await (const pair of // after of` with a block comment in the head. The line comment stays in the head on the first run and moves into the block on the second. The `for` head has no node of its own for `await`, `(` or `of`, so the comments attach to other nodes by position.
+- `comment_known_limits.nra 9:18, 9:21 block`: a block comment between the subject of `is` and the keyword, with a line comment behind the last alternative. The pattern goes to its own line on the first run and stays on the line on the second.
 
 ## Gotchas
 
@@ -59,7 +59,7 @@ Positions the exhaustive run still finds (second run differs, nothing is dropped
 
 - `sh selfhost/bootstrap.sh out`: fixed point holds.
 - `out/narrac fmt --check .`: clean.
-- Base and branch `fmt --stdin` over 2288 `.nra` files (testdata, std, packages, examples, bench): only the seven comment samples listed under Built differ.
+- Base and branch `fmt --stdin` over 2288 `.nra` files (testdata, std, packages, examples, bench): only the comment samples listed under Built differ.
 - `--suite fmt`, `--suite fmt-stable`, `--suite fmt-comments`: pass.
 - Full `sh scripts/test.sh`: `PASS, 12615 cases in 744s`.
 

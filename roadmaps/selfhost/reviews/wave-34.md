@@ -1,6 +1,6 @@
 # Wave 34 report: batch-29, std/test/property
 
-Batch-29 starts from `feat/batch-28` at 0d83d780 (PR #170, open). Local branch `feat/batch-29`, worktree `../narra-batch-29`. Maintainer request, 2026-12-04: "well we need one", a property-based testing API, after batch-28 wrote the same seed, rounds and shrink loop five times.
+Batch-29 started from `feat/batch-28` at 0d83d780 and was rebased onto `main` at fd09b386 after PR #170 and PR #171 merged. Local branch `feat/batch-29`, worktree `../narra-batch-29`. Maintainer request, 2026-12-04: "well we need one", a property-based testing API, after batch-28 wrote the same seed, rounds and shrink loop five times.
 
 ## Design
 
@@ -37,5 +37,5 @@ Batch-29 starts from `feat/batch-28` at 0d83d780 (PR #170, open). Local branch `
 
 ## Still to do
 
-- [ ] After PR #170 merges: rebase `feat/batch-29` onto `main` and open its pull request.
-- [ ] After it merges: set batch-29 to done in `main`'s roadmap and archive.
+- [x] Rebased onto `main` after PR #170 merged.
+- [ ] Open the pull request. After it merges: set batch-29 to done in `main`'s roadmap and archive.

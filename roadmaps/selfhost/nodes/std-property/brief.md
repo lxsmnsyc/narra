@@ -1,7 +1,7 @@
 ---
 id: std-property
 title: "std/test/property: generators with recorded choices, search, check and shrinking"
-status: todo
+status: active
 priority: should
 type: feature
 story: batch-29

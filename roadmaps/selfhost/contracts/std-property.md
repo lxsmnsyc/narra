@@ -3,7 +3,7 @@ name: std-property
 version: 1
 status: draft
 audience: public
-approved:
+approved: 2026-12-04
 defined_by: std-property
 ---
 

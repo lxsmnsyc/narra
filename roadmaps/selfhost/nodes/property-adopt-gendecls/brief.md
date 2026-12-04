@@ -1,7 +1,7 @@
 ---
 id: property-adopt-gendecls
 title: "nopanic and the differential runner on std/test/property"
-status: active
+status: done
 priority: should
 type: refactor
 story: batch-29

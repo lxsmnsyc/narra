@@ -10,8 +10,7 @@
 import * as Arrays from "std/array"
 import * as Env from "std/env"
 import * as Int from "std/int"
-import * as Random from "std/random"
-import * as Ranges from "std/range"
+import * as Property from "std/test/property"
 import * as Str from "std/string"
 import * as Generator from "testrunner/gendecls"
 import * as Scratch from "testrunner/scratch"
@@ -25,7 +24,7 @@ const DEFAULT_ROUNDS = 80
 const DEFAULT_SEED = 1
 const PROGRAMS_PER_CASE = 10
 const MAX_DECLARATIONS = 4
-const MAX_SHRINK_CHECKS = 150
+const MAX_SHRINK_CHECKS = 1000
 const TIME_LIMIT_SECONDS = 30
 
 // A known crash: skipped when stderr holds the text; issue tracks it.
@@ -130,6 +129,10 @@ function isFailure(result: CommandResult): bool uses alloc {
   return describeCrash(result) != "" && !isKnownCrash(result)
 }
 
+function makeGenerator(): (Property.Draw) => GenProgram uses alloc {
+  return (draw: Property.Draw): GenProgram => Generator.drawProgram(draw, MAX_DECLARATIONS)
+}
+
 export function runCase(context: Context, testCase: TestCase): Result<bool, string> uses io, alloc {
   const parts = splitString(testCase.variant, ":")
   const first = Int.parse(parts[0], 10)
@@ -145,38 +148,51 @@ export function runCase(context: Context, testCase: TestCase): Result<bool, stri
     return Err(message)
   }
   const scratch = made.value
-  for (const offset of Ranges.between(0, count.value)) {
-    const seed = first.value + offset
-    const program = generateFromSeed(seed)
-    const result = checkProgram(context, scratch, program)
-    if (isFailure(result)) {
-      const report = reportFailure(context, scratch, seed, program, result)
-      Scratch.removeScratch(scratch)
-      return Err(report)
-    }
+  const generate = makeGenerator()
+  // Find the first program that breaks; shrinking waits for the crash signature
+  const isClean = (program: GenProgram): bool => !isFailure(checkProgram(context, scratch, program))
+  const found = Property.search(
+    generate,
+    isClean,
+    rounds: count.value,
+    seed: first.value,
+    maxShrinks: 0,
+  )
+  if (found is Some(failure)) {
+    const report = reportFailure(context, scratch, generate, failure.seed, failure.value)
+    Scratch.removeScratch(scratch)
+    return Err(report)
   }
   Scratch.removeScratch(scratch)
   return Ok(true)
 }
 
-export function generateFromSeed(seed: int): GenProgram uses alloc {
-  let random = Random.seeded(seed)
-  return Generator.generateProgram(mutable random, MAX_DECLARATIONS)
-}
-
 function reportFailure(
   context: Context,
   scratch: Scratch.Scratch,
+  generate: (Property.Draw) => GenProgram uses alloc,
   seed: int,
   program: GenProgram,
-  result: CommandResult,
 ): string uses io, alloc {
+  const result = checkProgram(context, scratch, program)
   const signature = describeCrashSignature(result)
-  const stillFails = (candidate: GenProgram): bool => {
+  // Shrink with the crash signature of the first failure, so the program does not slide to another crash
+  const keepsSignature = (candidate: GenProgram): bool => {
     const rerun = checkProgram(context, scratch, candidate)
-    return isFailure(rerun) && describeCrashSignature(rerun) == signature
+    return !(isFailure(rerun) && describeCrashSignature(rerun) == signature)
   }
-  const smallest = Generator.shrinkProgram(program, stillFails, MAX_SHRINK_CHECKS)
+  let smallest = copy(program)
+  if (
+    Property.search(
+      generate,
+      keepsSignature,
+      rounds: 1,
+      seed: seed,
+      maxShrinks: MAX_SHRINK_CHECKS,
+    ) is Some(shrunk)
+  ) {
+    smallest = shrunk.value
+  }
   const final = checkProgram(context, scratch, smallest)
   const lines = [
     `narrac check broke on a generated program: ${describeCrash(result)}`,

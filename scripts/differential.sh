@@ -82,16 +82,25 @@ else
   new=$work/tree/narrac
 fi
 
-echo "differential: building the generator with the old compiler"
+echo "differential: building the generator"
 mkdir -p "$work/tool/src"
 cp "$root/scripts/differential/narra.toml" "$work/tool/narra.toml"
 cp "$root/scripts/differential/src/main.nra" "$work/tool/src/main.nra"
 cp "$root/selfhost/tests/src/gendecls.nra" "$work/tool/src/gendecls.nra"
-"$old" build -release -o "$work/differential" "$work/tool" > "$work/tool-build.log" 2>&1 || {
-  cat "$work/tool-build.log" >&2
-  echo "differential: the generator failed to build" >&2
-  exit 2
-}
+if ! "$old" build -release -o "$work/differential" "$work/tool" > "$work/tool-build-old.log" 2>&1; then
+  # Only a base ref from before std/test/property may fall back to the new compiler
+  if grep -q 'std/test/property' "$work/tool-build-old.log"; then
+    "$new" build -release -o "$work/differential" "$work/tool" > "$work/tool-build-new.log" 2>&1 || {
+      cat "$work/tool-build-new.log" >&2
+      echo "differential: the generator failed to build with the new compiler" >&2
+      exit 2
+    }
+  else
+    cat "$work/tool-build-old.log" >&2
+    echo "differential: the generator failed to build with the old compiler" >&2
+    exit 2
+  fi
+fi
 
 status=0
 

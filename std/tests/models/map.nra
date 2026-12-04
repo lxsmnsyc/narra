@@ -1,7 +1,7 @@
 // Model-based test of Map. Random operation lists run against a Map<int, int> and against a model:
 // an array of key and value pairs searched linearly, with removal by rebuilding the array. Every
 // result and the final contents must match. A mismatch prints the seed and the shortest operation
-// list found by dropping operations.
+// list std/test/property finds.
 //
 // NARRA_MODEL_ROUNDS sets the number of lists (default 150), NARRA_MODEL_SEED the first seed.
 // NARRA_MODEL_PLANT=1 swaps Map removal for a copy with an off by one, which the test must catch.
@@ -10,8 +10,7 @@ import * as Env from "std/env"
 import * as Int from "std/int"
 import * as Maps from "std/map"
 import * as Options from "std/option"
-import * as Random from "std/random"
-import * as Ranges from "std/range"
+import * as Property from "std/test/property"
 
 const PUT = 0
 const REMOVE = 1
@@ -56,20 +55,18 @@ function describeOperations(operations: Array<Operation>): string uses alloc {
   return text
 }
 
-function generateOperations(seed: int): Array<Operation> uses alloc {
-  let random = Random.seeded(seed)
+function drawOperation(draw: Property.Draw, keyRange: int): Operation uses alloc {
+  const kind = Property.int(draw, 0, KIND_COUNT)
+  const key = Property.int(draw, 0, keyRange)
+  const value = Property.int(draw, 0, 1000)
+  return Operation { kind: kind, key: key, value: value }
+}
+
+function drawOperations(draw: Property.Draw): Array<Operation> uses alloc {
   // The key range changes per list so that small maps see many collisions and big ones grow.
-  const keyRanges = [3, 8, 40, 300]
-  const keyRange = keyRanges[Options.withDefault(Random.nextInt(mutable random, 0, 4), 0)]
-  const count = Options.withDefault(Random.nextInt(mutable random, 1, 700), 1)
-  let operations: Array<Operation> = []
-  for (const _ of Ranges.upTo(count)) {
-    const kind = Options.withDefault(Random.nextInt(mutable random, 0, KIND_COUNT), 0)
-    const key = Options.withDefault(Random.nextInt(mutable random, 0, keyRange), 0)
-    const value = Options.withDefault(Random.nextInt(mutable random, 0, 1000), 0)
-    Arrays.push(mutable operations, Operation { kind: kind, key: key, value: value })
-  }
-  return operations
+  const keyRange = Property.pick(draw, [3, 8, 40, 300])
+  // One flat list, so lengths spread over 0..700 and average about 350.
+  return Property.list(draw, (item: Property.Draw) => drawOperation(item, keyRange), maxLength: 700)
 }
 
 function findPosition(model: Array<#[int, int]>, key: int): int {
@@ -237,31 +234,6 @@ function runOperations(operations: Array<Operation>, plant: bool): Option<string
   return None
 }
 
-function shrinkOperations(operations: Array<Operation>, plant: bool): Array<Operation> uses alloc {
-  // Drop operations one at a time while the list still fails.
-  let current = copy(operations)
-  let changed = true
-  while (changed) {
-    changed = false
-    let index = 0
-    while (index < Arrays.length(current)) {
-      let candidate: Array<Operation> = []
-      for (const #[position, operation] of Arrays.entries(current)) {
-        if (position != index) {
-          Arrays.push(mutable candidate, copy(operation))
-        }
-      }
-      if (runOperations(candidate, plant) is Some(_)) {
-        current = copy(candidate)
-        changed = true
-      } else {
-        index++
-      }
-    }
-  }
-  return current
-}
-
 function readNumber(name: string, fallback: int): int uses io, alloc {
   if (Env.get(name) is Some(text)) {
     if (Int.parse(text, 10) is Ok(number)) {
@@ -278,21 +250,22 @@ export function run(args: Array<string>): int uses io, alloc {
   if (Env.get("NARRA_MODEL_PLANT") is Some(setting)) {
     plant = setting == "1"
   }
-  for (const round of Ranges.upTo(rounds)) {
-    const seed = firstSeed + round
-    const operations = generateOperations(seed)
-    if (runOperations(operations, plant) is Some(_)) {
-      const shortest = shrinkOperations(operations, plant)
-      print(`map model mismatch, seed ${Int.toString(seed)}`)
-      let replay = `NARRA_MODEL_SEED=${Int.toString(seed)} NARRA_MODEL_ROUNDS=1`
-      if (plant) {
-        replay = `NARRA_MODEL_PLANT=1 ${replay}`
-      }
-      print(`replay: ${replay}`)
-      print(describeOperations(shortest))
-      print(Options.withDefault(runOperations(shortest, plant), ""))
-      return 1
+  const failure = Property.search(
+    drawOperations,
+    (operations: Array<Operation>) => runOperations(operations, plant) is None,
+    rounds: rounds,
+    seed: firstSeed,
+  )
+  if (failure is Some(found)) {
+    print(`map model mismatch, seed ${Int.toString(found.seed)}`)
+    let replay = `NARRA_MODEL_SEED=${Int.toString(found.seed)} NARRA_MODEL_ROUNDS=1`
+    if (plant) {
+      replay = `NARRA_MODEL_PLANT=1 ${replay}`
     }
+    print(`replay: ${replay}`)
+    print(describeOperations(found.value))
+    print(Options.withDefault(runOperations(found.value, plant), ""))
+    return 1
   }
   print(`map model ok, ${Int.toString(rounds)} lists`)
   return 0

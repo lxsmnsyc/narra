@@ -15,7 +15,7 @@ Batch-28 starts from `main` at 2a16a160. Local branch `feat/batch-28`, worktree 
 
 - `sh scripts/test.sh`: PASS, 12590 cases, after the seed update.
 - `sh selfhost/bootstrap.sh`: fixed point, seed current (regenerated in d158bce2).
-- Time: the new and grown suites, each run alone with a prebuilt compiler on 8 jobs: `fmt-comments` 18 s, `fix-oracle` 7 s, `nopanic` 0 s, `std-tests` 3 s (all of it, models included), `habits` 2 s. About 30 s in all, under the 60 s target. Two full runs back to back (main 529 s, batch 793 s) ran at load averages of 15 to 17 and do not give a clean difference; CPU time grew by about 400 s across 8 cores.
+- Time: the new and grown suites, each run alone with a prebuilt compiler on 8 jobs: `fmt-comments` 18 s, `fix-oracle` 7 s, `nopanic` 0 s, `std-tests` 3 s (all of it, models included), `habits` 2 s. About 30 s in all, under the 60 s target. This time figure is an estimate: the sum of single-suite runs, with no clean full-run comparison. Two full runs back to back (main 529 s, batch 793 s) ran at load averages of 15 to 17 and do not give a clean difference; CPU time grew by about 400 s across 8 cores.
 
 ## Not verified
 

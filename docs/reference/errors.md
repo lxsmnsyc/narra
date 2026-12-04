@@ -36,7 +36,7 @@ semicolons are not used; end the statement with a line break
 
 Narra has no semicolons. A line break ends a statement.
 
-Fix: delete the `;`.
+Fix: inside brackets or between struct literal fields, replace the `;` with a comma. When more code follows on the same line, replace it with a line break. Otherwise delete it.
 
 Example: `return 0;` becomes `return 0`.
 

@@ -15,7 +15,6 @@ import * as Str from "std/string"
 
 const MAX_INT = 9223372036854775807
 const FLOAT_STEPS = 9007199254740992
-const CONTINUE_SPAN = 10
 
 // The characters `string` draws from, the first one is the low end. ASCII letters, digits and
 // punctuation come first, then whitespace, then multibyte characters.
@@ -134,12 +133,21 @@ struct Link {
   next: Cell<Option<Link>>
 }
 
+// The tape positions where one list item's choices start and end (end is past the last choice).
+struct ItemLink {
+  start: int
+  end: int
+  next: Cell<Option<ItemLink>>
+}
+
 /// The handle a generator reads its choices from. It records them and replays them, and every
 /// copy of the handle shares one tape.
 export opaque struct Draw {
   replay: Cell<Array<int>>
   first: Cell<Option<Link>>
   last: Cell<Cell<Option<Link>>>
+  firstItem: Cell<Option<ItemLink>>
+  lastItem: Cell<Cell<Option<ItemLink>>>
   position: Cell<int>
   random: Cell<Random.Random>
   fresh: bool
@@ -156,14 +164,19 @@ export struct Failure<T> {
 struct Run<T> {
   value: T
   tape: Array<int>
+  itemStarts: Array<int>
+  itemEnds: Array<int>
 }
 
 function startDraw(replay: Array<int>, seed: int, fresh: bool): Draw uses alloc {
   const first: Cell<Option<Link>> = Cells.create(None)
+  const firstItem: Cell<Option<ItemLink>> = Cells.create(None)
   return Draw {
     replay: Cells.create(replay),
     first: first,
     last: Cells.create(first),
+    firstItem: firstItem,
+    lastItem: Cells.create(firstItem),
     position: Cells.create(0),
     random: Cells.create(Random.seeded(seed)),
     fresh: fresh,
@@ -193,6 +206,33 @@ function collectTape(draw: Draw): Array<int> uses alloc {
     }
   }
   return tape
+}
+
+function recordItem(draw: Draw, start: int) uses alloc {
+  const slot = Cells.get(draw.lastItem)
+  const next: Cell<Option<ItemLink>> = Cells.create(None)
+  Cells.set(slot, Some(ItemLink { start: start, end: Cells.get(draw.position), next: next }))
+  Cells.set(draw.lastItem, next)
+}
+
+function collectItems(draw: Draw): Array<Array<int>> uses alloc {
+  // Read the recorded item spans into two arrays, clearing each slot like collectTape.
+  let starts: Array<int> = []
+  let ends: Array<int> = []
+  let slot = draw.firstItem
+  let more = true
+  while (more) {
+    const link = Cells.get(slot)
+    if (link is Some(found)) {
+      Arrays.push(mutable starts, found.start)
+      Arrays.push(mutable ends, found.end)
+      Cells.set(slot, None)
+      slot = found.next
+    } else {
+      more = false
+    }
+  }
+  return [starts, ends]
 }
 
 function drawFresh(draw: Draw, span: int): int {
@@ -277,30 +317,57 @@ export function pick<T>(draw: Draw, items: Array<T>): T uses alloc {
   return copy(items[choose(draw, count)])
 }
 
-function hasMore(draw: Draw): bool uses alloc {
-  return choose(draw, CONTINUE_SPAN) != 0
+function drawContinueSpan(draw: Draw, maxLength: int): int uses alloc {
+  // Draw the typical length of the list, from 0 up to one and a half times `maxLength`. A span of
+  // n continues with chance (n - 1) / n, so the list averages that length. Lengths spread over the
+  // whole range and the mean is about `maxLength` / 2, because a list is cut off at `maxLength`.
+  let range = maxLength + maxLength / 2 + 1
+  if (range < 1) {
+    range = 1
+  }
+  return choose(draw, range) + 1
 }
 
-/// Draws a list of up to `maxLength` items, each made by `item`. The length is one "one more item?" choice per item, so it shrinks toward the empty list and a span of choices drops whole items.
+function hasMore(draw: Draw, continueSpan: int): bool uses alloc {
+  return choose(draw, continueSpan) != 0
+}
+
+/// Draws a list of up to `maxLength` items, each made by `item`. Each list first draws a typical length, so lengths spread over `0..maxLength` and average about `maxLength / 2`. Then it draws one "one more item?" choice per item, so the length shrinks toward the empty list, and the shrinker can delete a whole item with its choices.
 export function list<T, effect E>(
   draw: Draw,
   item: (draw: Draw) => T uses E,
   maxLength: int = 20,
 ): Array<T> uses E, alloc {
+  const continueSpan = drawContinueSpan(draw, maxLength)
   let items: Array<T> = []
-  while (Arrays.length(items) < maxLength && hasMore(draw)) {
-    Arrays.push(mutable items, item(draw))
+  let more = true
+  while (more && Arrays.length(items) < maxLength) {
+    const start = Cells.get(draw.position)
+    if (hasMore(draw, continueSpan)) {
+      Arrays.push(mutable items, item(draw))
+      recordItem(draw, start)
+    } else {
+      more = false
+    }
   }
   return items
 }
 
-/// Draws text of up to `maxLength` characters from ASCII, whitespace and a few multibyte characters. It shrinks toward short text of `a`.
+/// Draws text of up to `maxLength` characters from ASCII, whitespace and a few multibyte characters. Lengths spread like those of `list`. It shrinks toward short text of `a`.
 export function string(draw: Draw, maxLength: int = 20): string uses alloc {
+  const continueSpan = drawContinueSpan(draw, maxLength)
   let builder = Str.builder()
   let count = 0
-  while (count < maxLength && hasMore(draw)) {
-    Str.append(mutable builder, pick(draw, STRING_ALPHABET))
-    count += 1
+  let more = true
+  while (more && count < maxLength) {
+    const start = Cells.get(draw.position)
+    if (hasMore(draw, continueSpan)) {
+      Str.append(mutable builder, pick(draw, STRING_ALPHABET))
+      recordItem(draw, start)
+      count += 1
+    } else {
+      more = false
+    }
   }
   return Str.build(builder)
 }
@@ -310,7 +377,13 @@ function runGenerator<T, effect E>(
   draw: Draw,
 ): Run<T> uses E, alloc {
   const value = generate(draw)
-  return Run { value: value, tape: collectTape(draw) }
+  const items = collectItems(draw)
+  return Run {
+    value: value,
+    tape: collectTape(draw),
+    itemStarts: copy(items[0]),
+    itemEnds: copy(items[1]),
+  }
 }
 
 function replayTape<T, effect E>(
@@ -322,6 +395,8 @@ function replayTape<T, effect E>(
 
 struct Shrinker {
   tape: Array<int>
+  itemStarts: Array<int>
+  itemEnds: Array<int>
   calls: int
   kept: int
 }
@@ -360,8 +435,139 @@ function tryCandidate<T, effect E, effect F>(
     return false
   }
   shrinker.tape = copy(run.tape)
+  shrinker.itemStarts = copy(run.itemStarts)
+  shrinker.itemEnds = copy(run.itemEnds)
   shrinker.kept += 1
   return true
+}
+
+function findNextItem(shrinker: Shrinker, lastSize: int, lastStart: int): int {
+  // Pick the item with the greatest (size, start) below the last one tried, so items go largest
+  // first and, among equal sizes, from the end of the tape. Give -1 when none is left.
+  let best = -1
+  let bestSize = 0
+  let bestStart = 0
+  for (const index of Ranges.upTo(Arrays.length(shrinker.itemStarts))) {
+    const start = shrinker.itemStarts[index]
+    const size = shrinker.itemEnds[index] - start
+    const below = size < lastSize || (size == lastSize && start < lastStart)
+    const better = best < 0 || size > bestSize || (size == bestSize && start > bestStart)
+    if (size > 0 && below && better) {
+      best = index
+      bestSize = size
+      bestStart = start
+    }
+  }
+  return best
+}
+
+function findSiblingLinks(shrinker: Shrinker): Array<Array<int>> uses alloc {
+  // For each item, the next item that starts where it ends (-1 for none), and how many items
+  // follow each other from it, itself included.
+  const itemCount = Arrays.length(shrinker.itemStarts)
+  let startIndexes: Array<int> = []
+  for (const _position of Ranges.upTo(Arrays.length(shrinker.tape) + 1)) {
+    Arrays.push(mutable startIndexes, -1)
+  }
+  for (const index of Ranges.upTo(itemCount)) {
+    startIndexes[shrinker.itemStarts[index]] = index
+  }
+  let nextSiblings: Array<int> = []
+  for (const index of Ranges.upTo(itemCount)) {
+    Arrays.push(mutable nextSiblings, startIndexes[shrinker.itemEnds[index]])
+  }
+  // A next sibling is recorded after its item, so walking the indexes backwards sees it first.
+  let runs: Array<int> = []
+  for (const _index of Ranges.upTo(itemCount)) {
+    Arrays.push(mutable runs, 1)
+  }
+  let index = itemCount - 1
+  while (index >= 0) {
+    if (nextSiblings[index] > index) {
+      runs[index] = 1 + runs[nextSiblings[index]]
+    }
+    index -= 1
+  }
+  return [nextSiblings, runs]
+}
+
+function findChunkLast(nextSiblings: Array<int>, first: int, count: int): int {
+  let last = first
+  for (const _step of Ranges.upTo(count - 1)) {
+    last = nextSiblings[last]
+  }
+  return last
+}
+
+function findNextChunk(
+  shrinker: Shrinker,
+  nextSiblings: Array<int>,
+  runs: Array<int>,
+  count: int,
+  limit: int,
+): int {
+  // Pick the chunk of count siblings with the greatest start that ends at or before the limit.
+  let best = -1
+  let bestStart = 0
+  for (const index of Ranges.upTo(Arrays.length(runs))) {
+    const start = shrinker.itemStarts[index]
+    if (runs[index] >= count && (best < 0 || start > bestStart)) {
+      const last = findChunkLast(nextSiblings, index, count)
+      if (shrinker.itemEnds[last] <= limit) {
+        best = index
+        bestStart = start
+      }
+    }
+  }
+  return best
+}
+
+function dropChunks<T, effect E, effect F>(
+  generate: (draw: Draw) => T uses E,
+  property: (value: T) => bool uses F,
+  mutable shrinker: Shrinker,
+  maxShrinks: int,
+) uses E, F, alloc {
+  // Try runs of neighbouring items, from half of all items down to two, each size from the end
+  // of the tape. A kept edit reads the spans again.
+  let count = Arrays.length(shrinker.itemStarts) / 2
+  while (count >= 2 && shrinker.calls < maxShrinks) {
+    let limit = MAX_INT
+    let more = true
+    while (more && shrinker.calls < maxShrinks) {
+      const links = findSiblingLinks(shrinker)
+      const first = findNextChunk(shrinker, links[0], links[1], count, limit)
+      if (first < 0) {
+        more = false
+      } else {
+        const last = findChunkLast(links[0], first, count)
+        const start = shrinker.itemStarts[first]
+        const candidate = dropSpan(shrinker.tape, start, shrinker.itemEnds[last] - start)
+        tryCandidate(generate, property, mutable shrinker, candidate, maxShrinks)
+        limit = start
+      }
+    }
+    count = count / 2
+  }
+}
+
+function dropItems<T, effect E, effect F>(
+  generate: (draw: Draw) => T uses E,
+  property: (value: T) => bool uses F,
+  mutable shrinker: Shrinker,
+  maxShrinks: int,
+) uses E, F, alloc {
+  let lastSize = MAX_INT
+  let lastStart = MAX_INT
+  let index = findNextItem(shrinker, lastSize, lastStart)
+  while (index >= 0 && shrinker.calls < maxShrinks) {
+    const start = shrinker.itemStarts[index]
+    lastSize = shrinker.itemEnds[index] - start
+    lastStart = start
+    const candidate = dropSpan(shrinker.tape, start, lastSize)
+    tryCandidate(generate, property, mutable shrinker, candidate, maxShrinks)
+    index = findNextItem(shrinker, lastSize, lastStart)
+  }
 }
 
 function dropSpan(tape: Array<int>, start: int, size: int): Array<int> uses alloc {
@@ -385,12 +591,24 @@ function shrinkTape<T, effect E, effect F>(
   generate: (draw: Draw) => T uses E,
   property: (value: T) => bool uses F,
   tape: Array<int>,
+  itemStarts: Array<int>,
+  itemEnds: Array<int>,
   maxShrinks: int,
 ): Shrinker uses E, F, alloc {
-  let shrinker = Shrinker { tape: copy(tape), calls: 0, kept: 0 }
+  let shrinker = Shrinker {
+    tape: copy(tape),
+    itemStarts: copy(itemStarts),
+    itemEnds: copy(itemEnds),
+    calls: 0,
+    kept: 0,
+  }
   let changed = true
   while (changed && shrinker.calls < maxShrinks) {
     const kept = shrinker.kept
+    // Delete runs of neighbouring list items, then single items, the largest first, at every
+    // nesting level.
+    dropChunks(generate, property, mutable shrinker, maxShrinks)
+    dropItems(generate, property, mutable shrinker, maxShrinks)
     // Drop spans of choices, the largest first.
     for (const size of [8, 4, 2, 1]) {
       let start = Arrays.length(shrinker.tape) - size
@@ -447,7 +665,14 @@ export function search<T, effect E, effect F>(
     const roundSeed = seed + round
     const run = runGenerator(generate, startDraw([], roundSeed, true))
     if (!property(run.value)) {
-      const shrinker = shrinkTape(generate, property, run.tape, maxShrinks)
+      const shrinker = shrinkTape(
+        generate,
+        property,
+        run.tape,
+        run.itemStarts,
+        run.itemEnds,
+        maxShrinks,
+      )
       const shrunk = replayTape(generate, shrinker.tape)
       return Some(Failure {
         value: shrunk.value,

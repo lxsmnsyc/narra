@@ -410,7 +410,7 @@ test "reverse twice gives the list back" {
 }
 ```
 
-`Property.int(draw, -100, 100)` draws a whole number from -100 up to but not including 100. `Property.list` draws a list of such items, up to 20 of them. The other choices are `Property.bool`, `Property.float`, `Property.pick` (one item of an array) and `Property.string`. A generator is an ordinary function, so a struct is built with ordinary code:
+`Property.int(draw, -100, 100)` draws a whole number from -100 up to but not including 100. `Property.list` draws a list of such items, up to 20 of them, and lists of every length from 0 to 20 turn up. The other choices are `Property.bool`, `Property.float`, `Property.pick` (one item of an array) and `Property.string`. A generator is an ordinary function, so a struct is built with ordinary code:
 
 ```narra fragment
 function drawPoint(draw: Property.Draw): Point {
@@ -421,11 +421,11 @@ function drawPoint(draw: Property.Draw): Point {
 A property that does not hold ends the test with the smallest failing input it found, and a line to run the same input again. Here the rule "no element is above 10" is wrong, and the test reports the smallest list that breaks it:
 
 ```text
-FAIL - no element is above 10: property failed after 1 rounds, shrunk in 3 steps: [11]
+FAIL - no element is above 10: property failed after 1 rounds, shrunk in 12 steps: [11]
 replay: NARRA_PROPERTY_SEED=1 NARRA_PROPERTY_ROUNDS=1
 ```
 
-The first round found some list with an element above 10. The 3 steps are the edits that made the failing input smaller, and together they cut that list down to `[11]`, the smallest list that still fails.
+The first round found some list with an element above 10. The 12 steps are the edits that made the failing input smaller, and together they cut that list down to `[11]`, the smallest list that still fails.
 
 Run the test again with those two environment variables set and only that one round runs, with the same input. Set `NARRA_PROPERTY_ROUNDS` alone to run more rounds than the 100 of the default.
 

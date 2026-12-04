@@ -182,8 +182,8 @@ function checkShrinkStopsWithoutProgress() uses alloc {
   )
   if (element is Some(failure)) {
     expect(failure.value == [11], "the failure did not shrink to [11]")
-    expect(failure.shrinks < 10, "kept edits should count only edits that made progress")
-    expect(Cells.get(elementCalls) < 100, "the shrink of [11] used too many property calls")
+    expect(failure.shrinks < 20, "kept edits should count only edits that made progress")
+    expect(Cells.get(elementCalls) < 70, "the shrink of [11] used too many property calls")
   } else {
     panic("no list with an element above 10 was found")
   }
@@ -286,7 +286,133 @@ function checkUsageSamples() uses io, alloc {
   }
 }
 
+function drawSmallIntegers(draw: Property.Draw, maxLength: int): Array<int> uses alloc {
+  return Property.list(draw, (inner) => Property.int(inner, 0, 20), maxLength: maxLength)
+}
+
+function drawNested(draw: Property.Draw): Array<Array<int>> uses alloc {
+  return Property.list(
+    draw,
+    (outer) => Property.list(outer, (inner) => Property.int(inner, 0, 20), maxLength: 100),
+    maxLength: 100,
+  )
+}
+
+function drawOperations(draw: Property.Draw): Array<#[int, int]> uses alloc {
+  // Each item takes three choices: one more item, the kind (0 adds, 1 removes) and the value.
+  return Property.list(
+    draw,
+    (inner) => #[Property.int(inner, 0, 2), Property.int(inner, 0, 20)],
+    maxLength: 400,
+  )
+}
+
+function hasAddThenRemove(operations: Array<#[int, int]>): bool {
+  let added = false
+  for (const operation of Arrays.values(operations)) {
+    if (operation == #[0, 7]) {
+      added = true
+    } else if (added && operation == #[1, 7]) {
+      return true
+    }
+  }
+  return false
+}
+
+function countSevens(groups: Array<Array<int>>): int {
+  let sevens = 0
+  for (const group of Arrays.values(groups)) {
+    for (const item of Arrays.values(group)) {
+      if (item == 7) {
+        sevens += 1
+      }
+    }
+  }
+  return sevens
+}
+
+function checkListLengthsSpread() uses alloc {
+  const lengths: Cell<int> = Cells.create(0)
+  const longest: Cell<int> = Cells.create(0)
+  Property.search(
+    (draw) => {
+      const items = drawSmallIntegers(draw, 700)
+      Cells.update(lengths, (total) => total + Arrays.length(items))
+      Cells.update(longest, (most) => {
+        if (Arrays.length(items) > most) {
+          return Arrays.length(items)
+        }
+        return most
+      })
+      return items
+    },
+    (_items) => true,
+    rounds: 200,
+  )
+  const average = Cells.get(lengths) / 200
+  expect(average >= 300 && average <= 400, "the average list length is not about maxLength / 2")
+  expect(Cells.get(longest) > 600, "no list came near maxLength")
+}
+
+function checkNestedListShrinks() uses alloc {
+  const found = Property.search(drawNested, (groups) => countSevens(groups) < 2, rounds: 300)
+  expect(found is Some(_), "no nested list with two 7s was found")
+  if (found is Some(failure)) {
+    expect(
+      failure.value == [[7, 7]] || failure.value == [[7], [7]],
+      "the nested list did not shrink to two 7s",
+    )
+  }
+}
+
+function checkLongListShrinks() uses alloc {
+  const found = Property.search(
+    (draw) => drawSmallIntegers(draw, 600),
+    (items) => countSevens([items]) < 2,
+    rounds: 300,
+  )
+  expect(found is Some(_), "no long list with two 7s was found")
+  if (found is Some(failure)) {
+    expect(failure.value == [7, 7], "the long list did not shrink to [7, 7]")
+  }
+}
+
+function checkLongListShrinksInFewCalls() uses alloc {
+  const calls = Cells.create(0)
+  const found = Property.search(
+    (draw) => drawSmallIntegers(draw, 600),
+    (items) => {
+      Cells.update(calls, (count) => count + 1)
+      return countSevens([items]) < 2
+    },
+    rounds: 300,
+  )
+  expect(found is Some(_), "no long list with two 7s was found")
+  expect(Cells.get(calls) < 150, "the shrink of a long list used too many property calls")
+}
+
+function checkOperationsShrink() uses alloc {
+  const found = Property.search(
+    drawOperations,
+    (operations) => !hasAddThenRemove(operations),
+    rounds: 300,
+    maxShrinks: 5000,
+  )
+  expect(found is Some(_), "no operations with an add then a remove of 7 were found")
+  if (found is Some(failure)) {
+    expect(
+      failure.value == [#[0, 7], #[1, 7]],
+      "the operations did not shrink to an add and a remove of 7",
+    )
+  }
+}
+
 export function run(args: Array<string>): int {
+  checkOperationsShrink()
+  checkListLengthsSpread()
+  checkNestedListShrinks()
+  checkLongListShrinks()
+  checkLongListShrinksInFewCalls()
   checkSameSeedSameValues()
   checkLowEnds()
   checkValuesInRange()

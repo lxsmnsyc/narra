@@ -85,7 +85,7 @@ Effects: `alloc`.
 export function list<T, effect E>(draw: Draw, item: (Draw) => T uses E, maxLength: int = 20): Array<T> uses E, alloc
 ```
 
-Draws a list of up to `maxLength` items, each made by `item`. The length is one "one more item?" choice per item, so it shrinks toward the empty list and a span of choices drops whole items.
+Draws a list of up to `maxLength` items, each made by `item`. Each list first draws a typical length, so lengths spread over `0..maxLength` and average about `maxLength / 2`. Then it draws one "one more item?" choice per item, so the length shrinks toward the empty list, and the shrinker can delete a whole item with its choices.
 
 Effects: `E`, `alloc`.
 
@@ -95,7 +95,7 @@ Effects: `E`, `alloc`.
 export function string(draw: Draw, maxLength: int = 20): string uses alloc
 ```
 
-Draws text of up to `maxLength` characters from ASCII, whitespace and a few multibyte characters. It shrinks toward short text of `a`.
+Draws text of up to `maxLength` characters from ASCII, whitespace and a few multibyte characters. Lengths spread like those of `list`. It shrinks toward short text of `a`.
 
 Effects: `alloc`.
 

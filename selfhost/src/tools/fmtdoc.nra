@@ -296,7 +296,7 @@ function addSuffix(
   printer.suffixCount++
 }
 
-function flushSuffixes(mutable printer: Printer, moveTo: int) uses alloc {
+function flushSuffixes(mutable printer: Printer, moveTo: int, lineIndent: int) uses alloc {
   // Push in reverse so that the first suffix added is printed first. A moveTo of -1 keeps the
   // indent each suffix was added with.
   for (const step of Ranges.between(0, printer.suffixCount)) {
@@ -304,6 +304,9 @@ function flushSuffixes(mutable printer: Printer, moveTo: int) uses alloc {
     let indent = printer.suffixIndents[index]
     if (moveTo >= 0) {
       indent = moveTo
+    } else if (lineIndent > indent && printer.suffixBreaks[index]) {
+      // A comment that waited behind another one goes as deep as the line break that follows it.
+      indent = lineIndent
     }
     const mode = printer.suffixModes[index]
     const node = printer.suffixNodes[index]
@@ -509,7 +512,7 @@ function printDocument(document: Doc, options: Options): string uses alloc {
       if (printer.suffixCount == 0) {
         break
       }
-      flushSuffixes(mutable printer, -1)
+      flushSuffixes(mutable printer, -1, -1)
       continue
     }
     printer.commandCount--
@@ -527,8 +530,9 @@ function printDocument(document: Doc, options: Options): string uses alloc {
           (Str.startsWith(arena.texts[node], "/*") || Str.startsWith(arena.texts[node], "//"))
       ) {
         // A comment that comes after one waiting for the end of the line waits behind it, on a
-        // line of its own, to keep the order.
-        addSuffix(mutable printer, indent, mode, node, true)
+        // line of its own, to keep the order, at the indent of the one it follows.
+        const waitingIndent = printer.suffixIndents[printer.suffixCount - 1]
+        addSuffix(mutable printer, waitingIndent, mode, node, true)
         // The space that came before the comment goes with it.
         writer.column -= Str.charCount(writer.pending)
         writer.pending = ""
@@ -586,7 +590,7 @@ function printDocument(document: Doc, options: Options): string uses alloc {
         writeNewline(mutable writer, indent, options)
         writer.justOpened = true
         pushCommand(mutable printer, indent, mode, node)
-        flushSuffixes(mutable printer, indent)
+        flushSuffixes(mutable printer, indent, -1)
       } else {
         writeNewline(mutable writer, indent, options)
       }
@@ -604,7 +608,7 @@ function printDocument(document: Doc, options: Options): string uses alloc {
         if (printer.suffixCount > 0) {
           // Print the suffixes first, then this line again.
           pushCommand(mutable printer, indent, mode, node)
-          flushSuffixes(mutable printer, -1)
+          flushSuffixes(mutable printer, -1, indent)
         } else {
           writeNewline(mutable writer, indent, options)
         }

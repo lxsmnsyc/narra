@@ -97,6 +97,8 @@ export struct Collector {
   droppedKeys: Set<string>
   // the end of every binary operator token, as a position key
   operatorEnds: Set<string>
+  // the start of every binary operator token, as a position key
+  operatorStarts: Set<string>
 }
 
 export function createCollector(enabled: bool): Collector uses alloc {
@@ -110,6 +112,7 @@ export function createCollector(enabled: bool): Collector uses alloc {
     convertedAnchors: Map {},
     droppedKeys: Sets.create(),
     operatorEnds: Sets.create(),
+    operatorStarts: Sets.create(),
   }
 }
 
@@ -433,6 +436,23 @@ function followsBinaryOperator(
   return Sets.has(operatorEnds, getPosKey("o", Pos { line: comment.pos.line, column: index + 2 }))
 }
 
+function isBeforeBinaryOperator(
+  lines: Array<string>,
+  position: Pos,
+  operatorStarts: Set<string>,
+): bool uses alloc {
+  // The next token after the position, on its line, is the operator of a binary expression.
+  if (position.line < 1 || position.line > Arrays.length(lines)) {
+    return false
+  }
+  const characters = Str.chars(lines[position.line - 1])
+  let index = position.column - 1
+  while (index < Arrays.length(characters) && isSpace(characters[index])) {
+    index++
+  }
+  return Sets.has(operatorStarts, getPosKey("o", Pos { line: position.line, column: index + 1 }))
+}
+
 function isOnlySpaceBetween(
   lines: Array<string>,
   comment: Comment,
@@ -570,6 +590,7 @@ function attachComments(
   lines: Array<string>,
   inner: Array<NodeRecord>,
   operatorEnds: Set<string>,
+  operatorStarts: Set<string>,
 ): Map<string, Array<Attached>> uses alloc {
   let attached: Map<string, Array<Attached>> = Map {}
   let previousLeading = ""
@@ -640,12 +661,14 @@ function attachComments(
       addAttached(mutable attached, following, commentIndex, Placement.Leading)
     } else if (comment.ownLine) {
       // A block comment inside the parentheses of the preceding node, after a comment that trails
-      // it, trails it too, to keep the order.
+      // it, trails it too, to keep the order. Not when a binary operator follows the parentheses:
+      // they go away, and the comment then leads the operand after the operator.
       const staysBehind =
         isInPrecedingParens &&
           preceding != "" &&
           preceding == previousTrailing &&
-          comment.kind is CommentKind.Block
+          comment.kind is CommentKind.Block &&
+          !isBeforeBinaryOperator(lines, records[precedingChild].end, operatorStarts)
       if (following != "" && !staysBehind) {
         addAttached(mutable attached, following, commentIndex, Placement.Leading)
       } else if (preceding != "") {
@@ -676,7 +699,16 @@ function attachComments(
       if (
         preceding != "" && following != "" && isFollowedByOperator(lines, comment, followingStart)
       ) {
-        addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
+        // Behind a line comment that trails the parenthesized preceding node, the comment waits
+        // for the parentheses to go away and leads the operand after the operator.
+        if (
+          previousTrailing == preceding &&
+            !isSamePos(records[precedingChild].end, inner[precedingChild].end)
+        ) {
+          addAttached(mutable attached, following, commentIndex, Placement.Leading)
+        } else {
+          addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
+        }
       } else if (following != "") {
         addAttached(mutable attached, following, commentIndex, Placement.Leading)
       } else if (preceding != "") {
@@ -803,7 +835,15 @@ export function buildTrivia(
   }
   const tree = buildTree(records)
   const inner = getInnerRanges(records, tree, collector.insideParens, collector.convertedKeys)
-  let attached = attachComments(records, tree, comments, lines, inner, collector.operatorEnds)
+  let attached = attachComments(
+    records,
+    tree,
+    comments,
+    lines,
+    inner,
+    collector.operatorEnds,
+    collector.operatorStarts,
+  )
   // The comments of a returned conditional follow the `if` that replaced it.
   for (const key of Arrays.values(Maps.keys(collector.convertedAnchors))) {
     if (collector.convertedAnchors[key] is Some(anchor)) {

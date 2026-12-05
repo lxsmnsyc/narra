@@ -17,7 +17,7 @@ Add both lines to the `[dependencies]` table of your `narra.toml`. The program i
 ```toml
 [dependencies]
 http = { git = "https://github.com/lxsmnsyc/narra", version = "0.2.0" }
-websocket = { git = "https://github.com/lxsmnsyc/narra", version = "0.1.0" }
+websocket = { git = "https://github.com/lxsmnsyc/narra", version = "0.1.1" }
 ```
 
 It needs narrac 0.2.0 or later. The next `narrac build` downloads both packages and records them in `narra.lock`.

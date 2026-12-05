@@ -21,13 +21,6 @@ trap 'rm -rf "$work"' EXIT
 
 # sample line:column style | reason
 cat > "$work/known" << 'EOF'
-testdata/fmt/comment_known_limits.nra 5:13 block | for await: the head has no node for await, (, of; the comment attaches by position
-testdata/fmt/comment_known_limits.nra 5:14 block | for await: the head has no node for await, (, of; the comment attaches by position
-testdata/fmt/comment_known_limits.nra 5:20 block | for await: the head has no node for await, (, of; the comment attaches by position
-testdata/fmt/comment_known_limits.nra 5:25 block | for await: the head has no node for await, (, of; the comment attaches by position
-testdata/fmt/comment_known_limits.nra 9:18 block | block comment before is with a line comment behind the last alternative: the pattern line break differs
-testdata/fmt/comment_known_limits.nra 9:21 block | block comment before is with a line comment behind the last alternative: the pattern line break differs
-testdata/fmt/comment_paren_expr.nra 20:7 line | a comment after a binary operator trails the left operand, then leads the right operand
 EOF
 sed 's/ |.*//' "$work/known" | sort > "$work/want"
 

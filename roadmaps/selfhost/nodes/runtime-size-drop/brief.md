@@ -1,7 +1,7 @@
 ---
 id: runtime-size-drop
 title: "Array sizes cannot wrap and deep arrays free without recursion"
-status: todo
+status: active
 priority: must
 type: fix
 story: 

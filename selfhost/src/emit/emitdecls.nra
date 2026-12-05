@@ -223,6 +223,7 @@ const TYPE_OPERATIONS = ["drop", "credit", "uncredit", "retain", "release", "sha
 const ARRAY_OPERATIONS = [
   "new",
   "retain",
+  "drop",
   "release",
   "unique",
   "copy",
@@ -915,7 +916,7 @@ function arrayFunction(emitter: Emitter, array: Type, operation: string): string
     "new" => `static ${name}* ${name}_new(int64_t cap) {
   ${name}* a = narra_alloc(sizeof(${name}));
   a->rc = 1; a->len = 0; a->cap = cap;
-  a->items = narra_alloc(sizeof(${elementType}) * (size_t)(cap > 0 ? cap : 1));
+  a->items = narra_alloc(narra_bytes(sizeof(${elementType}), cap > 0 ? cap : 1));
   return a;
 }
 `
@@ -923,13 +924,10 @@ function arrayFunction(emitter: Emitter, array: Type, operation: string): string
 `
     "release" => `static void ${name}_release(${name}* a) {
   NARRA_COPY_DROP(a);
-  if (--a->rc == 0) {
-    for (int64_t i = 0; i < a->len; i++) { ${releaseCode(emitter, element, "a->items[i]")} }
-    narra_free(a->items);
-    narra_free(a);
-  }
+  if (--a->rc == 0) ${dropCall(!holdsNothingNested(emitter, element), useHelper(emitter, name, "drop"), "a")};
 }
 `
+    "drop" => buildArrayDrop(emitter, name, element)
     "unique" => `// Returns an array the caller owns alone, copying it when it is shared.
 static ${name}* ${useHelper(emitter, name, "copy")}(${name}* a);
 static inline ${name}* ${name}_unique(${name}* a) {
@@ -951,8 +949,8 @@ static inline ${name}* ${name}_unique(${name}* a) {
     "push" => `static void ${name}_push(${name}** p, ${elementType} v) {
   ${name}* a = ${useHelper(emitter, name, "unique")}(*p);
   if (a->len == a->cap) {
-    a->cap = a->cap ? a->cap * 2 : 4;
-    a->items = narra_realloc(a->items, sizeof(${elementType}) * (size_t)a->cap);
+    a->cap = a->cap ? narra_len_mul(a->cap, 2) : 4;
+    a->items = narra_realloc(a->items, narra_bytes(sizeof(${elementType}), a->cap));
   }
   a->items[a->len++] = v;
   *p = a;
@@ -998,13 +996,10 @@ function arrayThreadFunction(emitter: Emitter, array: Type, operation: string): 
 `
     "release" => `static void ${name}_release(${name}* a) {
   NARRA_COPY_DROP(a);
-  if (NARRA_RC_RELEASE(a->rc)) {
-    for (int64_t i = 0; i < a->len; i++) { ${releaseCode(emitter, element, "a->items[i]")} }
-    narra_free(a->items);
-    narra_free(a);
-  }
+  if (NARRA_RC_RELEASE(a->rc)) ${dropCall(!holdsNothingNested(emitter, element), useHelper(emitter, name, "drop"), "a")};
 }
 `
+    "drop" => buildArrayDrop(emitter, name, element)
     "unique" => `// Returns an array the caller owns alone, copying it when it is shared.
 static ${name}* ${useHelper(emitter, name, "copy")}(${name}* a);
 static inline ${name}* ${name}_unique(${name}* a) {
@@ -1026,6 +1021,35 @@ static inline ${name}* ${name}_unique(${name}* a) {
     "share" => buildArrayShare(emitter, name, element)
     _ => ""
   }
+}
+
+export function holdsNothingNested(emitter: Emitter, type: Type): bool uses alloc {
+  // Strings and plain values hold no container, so releasing one never nests.
+  const base = underlyingType(emitter, type)
+  return match (base) {
+    Type.TStr | Type.TBytes | Type.TStringBuilder => true
+    _ => releaseCode(emitter, type, "x") == ""
+  }
+}
+
+export function dropCall(nested: bool, dropName: string, value: string): string uses alloc {
+  // A container that cannot nest frees in place. Any other may hold itself
+  // again, so its drop is queued and the depth of the structure does not use
+  // the C stack.
+  if (nested) {
+    return `narra_drop(${value}, ${dropName})`
+  }
+  return `${dropName}(${value})`
+}
+
+function buildArrayDrop(emitter: Emitter, name: string, element: Type): string uses alloc {
+  return `static void ${name}_drop(void* p) {
+  ${name}* a = p;
+  for (int64_t i = 0; i < a->len; i++) { ${releaseCode(emitter, element, "a->items[i]")} }
+  narra_free(a->items);
+  narra_free(a);
+}
+`
 }
 
 function buildArrayShare(emitter: Emitter, name: string, element: Type): string uses alloc {

@@ -124,7 +124,7 @@ static lstr** narra_str_split(lstr* s, lstr* sep, int64_t* n) {
   for (int64_t i = 0; i + sep->len <= s->len;) {
     if (memcmp(s->data + i, sep->data, (size_t)sep->len) == 0) { count++; i += sep->len; } else i++;
   }
-  lstr** out = narra_alloc(sizeof(lstr*) * (size_t)count);
+  lstr** out = narra_alloc(narra_bytes(sizeof(lstr*), count));
   int64_t k = 0, start = 0;
   for (int64_t i = 0; i + sep->len <= s->len;) {
     if (memcmp(s->data + i, sep->data, (size_t)sep->len) == 0) {
@@ -188,9 +188,10 @@ static void narra_sb_push(narra_sb** p, const char* data, int64_t n) {
     narra_sb_release(b);
     *p = b = c;
   }
-  if (b->len + n > b->cap) {
+  int64_t needed = narra_len_add(b->len, n);
+  if (needed > b->cap) {
     int64_t cap = b->cap;
-    while (b->len + n > cap) cap *= 2;
+    while (needed > cap) cap = narra_len_mul(cap, 2);
     char* d = narra_alloc((size_t)cap);
     memcpy(d, b->data, (size_t)b->len);
     narra_free(b->data);
@@ -225,7 +226,7 @@ static lstr* narra_str_replace(lstr* s, lstr* from, lstr* to) {
   for (int64_t i = 0; i + from->len <= s->len;) {
     if (memcmp(s->data + i, from->data, (size_t)from->len) == 0) { count++; i += from->len; } else i++;
   }
-  lstr* r = lstr_new(s->len + count * (to->len - from->len));
+  lstr* r = lstr_new(narra_len_add(s->len, narra_len_mul(count, to->len - from->len)));
   int64_t o = 0;
   for (int64_t i = 0; i < s->len;) {
     if (i + from->len <= s->len && memcmp(s->data + i, from->data, (size_t)from->len) == 0) {
@@ -241,7 +242,7 @@ static lstr* narra_str_replace(lstr* s, lstr* from, lstr* to) {
 
 static lstr* narra_str_join(lstr** parts, int64_t n, lstr* sep) {
   int64_t total = 0;
-  for (int64_t i = 0; i < n; i++) total += parts[i]->len + (i > 0 ? sep->len : 0);
+  for (int64_t i = 0; i < n; i++) total = narra_len_add(total, narra_len_add(parts[i]->len, i > 0 ? sep->len : 0));
   lstr* r = lstr_new(total);
   int64_t o = 0;
   for (int64_t i = 0; i < n; i++) {

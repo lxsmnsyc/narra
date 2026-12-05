@@ -1,7 +1,7 @@
 ---
 id: pkg-invariant-fixes
 title: "Package versions, manifests, module sources and changeset keep their invariants"
-status: todo
+status: active
 priority: must
 type: fix
 story: 

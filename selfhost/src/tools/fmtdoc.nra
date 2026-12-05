@@ -296,7 +296,12 @@ function addSuffix(
   printer.suffixCount++
 }
 
-function flushSuffixes(mutable printer: Printer, moveTo: int, lineIndent: int) uses alloc {
+function flushSuffixes(
+  mutable printer: Printer,
+  moveTo: int,
+  lineIndent: int,
+  followsSibling: bool,
+) uses alloc {
   // Push in reverse so that the first suffix added is printed first. A moveTo of -1 keeps the
   // indent each suffix was added with.
   for (const step of Ranges.between(0, printer.suffixCount)) {
@@ -304,9 +309,12 @@ function flushSuffixes(mutable printer: Printer, moveTo: int, lineIndent: int) u
     let indent = printer.suffixIndents[index]
     if (moveTo >= 0) {
       indent = moveTo
-    } else if (lineIndent > indent && printer.suffixBreaks[index]) {
-      // A comment that waited behind another one goes as deep as the line break that follows it.
-      indent = lineIndent
+    } else if (lineIndent >= 0 && printer.suffixBreaks[index]) {
+      // A comment that waited behind another one goes where the line break that follows it is,
+      // unless the break may be before a closing bracket, which the comment stays inside.
+      if (followsSibling || lineIndent > indent) {
+        indent = lineIndent
+      }
     }
     const mode = printer.suffixModes[index]
     const node = printer.suffixNodes[index]
@@ -397,6 +405,64 @@ function fits(
     // LineSuffix and BreakParent take no width.
   }
   return false
+}
+
+function startsWithCloser(mutable printer: Printer, arena: Arena): bool uses alloc {
+  // Whether the next text of the document, past the line breaks, is a closing bracket.
+  let restIndex = printer.commandCount
+  printer.scratchCount = 0
+  while (true) {
+    let mode = FLAT
+    let node = 0
+    if (printer.scratchCount > 0) {
+      printer.scratchCount--
+      mode = printer.scratchModes[printer.scratchCount]
+      node = printer.scratchNodes[printer.scratchCount]
+    } else if (restIndex > 0) {
+      restIndex--
+      mode = printer.commandModes[restIndex]
+      node = printer.commandNodes[restIndex]
+    } else {
+      return false
+    }
+    if (node < 0) {
+      continue
+    }
+    const kind = arena.kinds[node]
+    if (kind == KIND_TEXT) {
+      const value = arena.texts[node]
+      const trimmed = Str.trim(value)
+      if (Str.length(trimmed) == 0) {
+        continue
+      }
+      return Str.startsWith(trimmed, ")") ||
+        Str.startsWith(trimmed, "}") ||
+        Str.startsWith(trimmed, "]")
+    } else if (kind == KIND_CONCAT) {
+      const parts = arena.children[node]
+      for (const step of Ranges.between(0, Arrays.length(parts))) {
+        pushScratch(mutable printer, mode, parts[Arrays.length(parts) - 1 - step])
+      }
+    } else if (kind == KIND_INDENT) {
+      pushScratch(mutable printer, mode, arena.children[node][0])
+    } else if (kind == KIND_GROUP) {
+      let groupMode = mode
+      if (arena.forced[node]) {
+        groupMode = BREAK
+      }
+      pushScratch(mutable printer, groupMode, arena.children[node][0])
+    } else if (kind == KIND_IF_BREAK) {
+      let groupMode = mode
+      if (arena.ids[node] != -1) {
+        groupMode = findGroupMode(printer, arena.ids[node])
+      }
+      if (groupMode == BREAK) {
+        pushScratch(mutable printer, mode, arena.children[node][0])
+      } else {
+        pushScratch(mutable printer, mode, arena.children[node][1])
+      }
+    }
+  }
 }
 
 // The output: text is written when it comes, indentation only before the
@@ -512,7 +578,7 @@ function printDocument(document: Doc, options: Options): string uses alloc {
       if (printer.suffixCount == 0) {
         break
       }
-      flushSuffixes(mutable printer, -1, -1)
+      flushSuffixes(mutable printer, -1, -1, false)
       continue
     }
     printer.commandCount--
@@ -590,7 +656,7 @@ function printDocument(document: Doc, options: Options): string uses alloc {
         writeNewline(mutable writer, indent, options)
         writer.justOpened = true
         pushCommand(mutable printer, indent, mode, node)
-        flushSuffixes(mutable printer, indent, -1)
+        flushSuffixes(mutable printer, indent, -1, false)
       } else {
         writeNewline(mutable writer, indent, options)
       }
@@ -608,7 +674,8 @@ function printDocument(document: Doc, options: Options): string uses alloc {
         if (printer.suffixCount > 0) {
           // Print the suffixes first, then this line again.
           pushCommand(mutable printer, indent, mode, node)
-          flushSuffixes(mutable printer, -1, indent)
+          const followsSibling = !startsWithCloser(mutable printer, arena)
+          flushSuffixes(mutable printer, -1, indent, followsSibling)
         } else {
           writeNewline(mutable writer, indent, options)
         }

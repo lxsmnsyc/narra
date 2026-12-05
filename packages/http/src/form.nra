@@ -28,26 +28,19 @@ export struct FormPart {
   body: Body
 }
 
-/// The limits of a multipart read: how many parts, how many bytes in the head of one part, and
-/// how many bytes in the body of one part.
-export struct FormOptions {
-  maxParts: int
-  maxPartHeaderBytes: int
-  maxPartBytes: int
-}
+/// The most parts in one multipart body.
+const MAX_PARTS = 1000
 
-/// 1000 parts, 16 KiB of head per part and 16 MiB of body per part.
-export function defaultOptions(): FormOptions {
-  return FormOptions { maxParts: 1000, maxPartHeaderBytes: 16384, maxPartBytes: 16777216 }
-}
+/// The most bytes in the head of one part.
+const MAX_PART_HEADER_BYTES = 16384
 
 /// The parts of a multipart/form-data request, one at a time and in order. Each part has a
 /// stream as its body, so a large upload is never held whole. An Err ends the stream: Malformed
 /// for a missing boundary, a bad part head or a body with no closing boundary, and TooLarge
-/// for a limit of the options.
+/// for more than 1000 parts or a part head over 16 KiB. The body of the request carries the
+/// limit of the bytes, so a part body is bounded by it.
 export async function* parts(
   request: Request,
-  options: FormOptions,
 ): AsyncGenerator<Result<FormPart, HttpError>> uses (io, alloc) {
   const boundary = Multipart.findBoundary(request.headers)
   if (boundary is Err(error)) {
@@ -57,7 +50,7 @@ export async function* parts(
   const reader = Multipart.createReader(request.body, boundary.value)
   let count = 0
   while (true) {
-    const head = await Multipart.nextPart(reader, options.maxPartHeaderBytes)
+    const head = await Multipart.nextPart(reader, MAX_PART_HEADER_BYTES)
     if (head is Err(error)) {
       yield Err(error)
       return
@@ -67,12 +60,12 @@ export async function* parts(
       return
     }
     count += 1
-    if (count > options.maxParts) {
+    if (count > MAX_PARTS) {
       yield Err(HttpError.TooLarge("parts"))
       return
     }
     const found = next.value
-    const stream = Multipart.streamPartBody(reader, options.maxPartBytes)
+    const stream = Multipart.streamPartBody(reader)
     yield Ok(FormPart {
       name: found.name,
       filename: found.filename,
@@ -158,7 +151,7 @@ async function readUrlEncoded(
 
 async function readMultipart(request: Request): Result<Array<FormField>, HttpError> uses io, alloc {
   let fields: Array<FormField> = []
-  for await (const piece of parts(request, defaultOptions())) {
+  for await (const piece of parts(request)) {
     if (piece is Err(error)) {
       return Err(error)
     }

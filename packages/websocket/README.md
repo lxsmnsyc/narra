@@ -16,7 +16,7 @@ Add both lines to the `[dependencies]` table of your `narra.toml`. The program i
 
 ```toml
 [dependencies]
-http = { git = "https://github.com/lxsmnsyc/narra", version = "0.1.0" }
+http = { git = "https://github.com/lxsmnsyc/narra", version = "0.2.0" }
 websocket = { git = "https://github.com/lxsmnsyc/narra", version = "0.1.0" }
 ```
 

@@ -31,7 +31,7 @@ import * as Time from "std/time"
 import * as Wire from "http/framing"
 import { Body } from "http/body"
 import { Connection, Listener } from "std/net"
-import { FormOptions, FormPart } from "http/form"
+import { FormPart } from "http/form"
 import { HttpError } from "http/error"
 import { Method, Request } from "http/request"
 import { Report, expect, expectContains, expectText } from "http/checkkit"
@@ -127,13 +127,9 @@ function describePart(part: FormPart, content: bytes, asHex: bool): string uses 
 
 // Reads every part to its end and describes them, one line each. An error ends the text with a
 // line that starts with "error:".
-async function summarize(
-  request: Request,
-  options: FormOptions,
-  asHex: bool,
-): string uses io, alloc {
+async function summarize(request: Request, asHex: bool): string uses io, alloc {
   let lines: Array<string> = []
-  for await (const piece of Forms.parts(request, options)) {
+  for await (const piece of Forms.parts(request)) {
     if (piece is Err(error)) {
       Arrays.push(mutable lines, `error: ${Errors.describe(error)}`)
       break
@@ -148,13 +144,9 @@ async function summarize(
   return Str.join(lines, "\n")
 }
 
-async function summarizeText(
-  contentType: string,
-  text: string,
-  options: FormOptions,
-): string uses io, alloc {
+async function summarizeText(contentType: string, text: string): string uses io, alloc {
   const request = buildRequest(contentType, Bodies.fromText(text))
-  return await summarize(request, options, false)
+  return await summarize(request, false)
 }
 
 async function describeFields(request: Request, maxBytes: int): string uses io, alloc {
@@ -303,20 +295,14 @@ async function checkReaders(report: Report) uses io, alloc {
 
 async function checkSplits(report: Report) uses io, alloc {
   const sample = Bytes.fromString(buildSample())
-  const options = Forms.defaultOptions()
-  const whole = await summarizeText(multipartType(), buildSample(), options)
+  const whole = await summarizeText(multipartType(), buildSample())
   expectText(report, "multipart: a built body is read", whole, sampleSummary())
   const quoted = await summarizeText(
     `multipart/form-data; charset=utf-8; boundary="${BOUNDARY}"`,
     buildSample(),
-    options,
   )
   expectText(report, "multipart: a quoted boundary", quoted, sampleSummary())
-  const upper = await summarizeText(
-    `Multipart/Form-Data;Boundary=${BOUNDARY}`,
-    buildSample(),
-    options,
-  )
+  const upper = await summarizeText(`Multipart/Form-Data;Boundary=${BOUNDARY}`, buildSample())
   expectText(
     report,
     "multipart: the type and the parameter are case-insensitive",
@@ -327,7 +313,7 @@ async function checkSplits(report: Report) uses io, alloc {
   expectText(
     report,
     "multipart: one byte per chunk",
-    await summarize(oneByte, options, false),
+    await summarize(oneByte, false),
     sampleSummary(),
   )
   let wrong = 0
@@ -336,7 +322,7 @@ async function checkSplits(report: Report) uses io, alloc {
       multipartType(),
       Bodies.fromStream(generateSplit(sample, position)),
     )
-    if (await summarize(request, options, false) != sampleSummary()) {
+    if (await summarize(request, false) != sampleSummary()) {
       wrong += 1
     }
   }
@@ -344,7 +330,7 @@ async function checkSplits(report: Report) uses io, alloc {
   let wrongSizes = 0
   for (const size of Ranges.between(2, 40)) {
     const request = buildRequest(multipartType(), Bodies.fromStream(generateChunks(sample, size)))
-    if (await summarize(request, options, false) != sampleSummary()) {
+    if (await summarize(request, false) != sampleSummary()) {
       wrongSizes += 1
     }
   }
@@ -352,7 +338,7 @@ async function checkSplits(report: Report) uses io, alloc {
   // A part that is never read is skipped.
   const skipping = buildRequest(multipartType(), Bodies.fromStream(generateChunks(sample, 3)))
   let names: Array<string> = []
-  for await (const piece of Forms.parts(skipping, options)) {
+  for await (const piece of Forms.parts(skipping)) {
     if (piece is Ok(part)) {
       Arrays.push(mutable names, part.name)
     }
@@ -366,19 +352,18 @@ async function checkSplits(report: Report) uses io, alloc {
 }
 
 async function checkMalformed(report: Report) uses io, alloc {
-  const options = Forms.defaultOptions()
   const head = `Content-Disposition: form-data; name="a"`
   const closed = `--${BOUNDARY}\r\n${head}\r\n\r\nabc\r\n--${BOUNDARY}--\r\n`
   expectContains(
     report,
     "malformed: no boundary in the type",
-    await summarizeText("multipart/form-data", closed, options),
+    await summarizeText("multipart/form-data", closed),
     "error: malformed message: no boundary",
   )
   expectContains(
     report,
     "malformed: an empty boundary",
-    await summarizeText("multipart/form-data; boundary=", closed, options),
+    await summarizeText("multipart/form-data; boundary=", closed),
     "error: malformed message",
   )
   expectContains(
@@ -387,26 +372,25 @@ async function checkMalformed(report: Report) uses io, alloc {
     await summarizeText(
       `multipart/form-data; boundary=${Options.withDefault(Str.repeat("b", 71), "")}`,
       closed,
-      options,
     ),
     "error: malformed message",
   )
   expectContains(
     report,
     "malformed: a type that is not multipart",
-    await summarizeText("text/plain", closed, options),
+    await summarizeText("text/plain", closed),
     "error: malformed message",
   )
   expectContains(
     report,
     "malformed: no boundary in the body",
-    await summarizeText(multipartType(), "just some text", options),
+    await summarizeText(multipartType(), "just some text"),
     "error: malformed message: the body has no boundary",
   )
   expectContains(
     report,
     "malformed: a part that is not closed",
-    await summarizeText(multipartType(), `--${BOUNDARY}\r\n${head}\r\n\r\nabc`, options),
+    await summarizeText(multipartType(), `--${BOUNDARY}\r\n${head}\r\n\r\nabc`),
     "error: malformed message: a part has no closing boundary",
   )
   expectContains(
@@ -415,14 +399,13 @@ async function checkMalformed(report: Report) uses io, alloc {
     await summarizeText(
       multipartType(),
       `--${BOUNDARY}\r\n${head}\r\n\r\nabc\r\n--${BOUNDARY}\r\n`,
-      options,
     ),
     "error: malformed message",
   )
   expectContains(
     report,
     "malformed: a head that is not finished",
-    await summarizeText(multipartType(), `--${BOUNDARY}\r\n${head}`, options),
+    await summarizeText(multipartType(), `--${BOUNDARY}\r\n${head}`),
     "error: malformed message: a part head is not finished",
   )
   expectContains(
@@ -431,7 +414,6 @@ async function checkMalformed(report: Report) uses io, alloc {
     await summarizeText(
       multipartType(),
       `--${BOUNDARY}\r\nContent-Disposition: form-data\r\n\r\nx\r\n--${BOUNDARY}--`,
-      options,
     ),
     "error: malformed message: a part has no name",
   )
@@ -441,7 +423,6 @@ async function checkMalformed(report: Report) uses io, alloc {
     await summarizeText(
       multipartType(),
       `--${BOUNDARY}\r\nContent-Type: text/plain\r\n\r\nx\r\n--${BOUNDARY}--`,
-      options,
     ),
     "error: malformed message: a part has no Content-Disposition",
   )
@@ -451,7 +432,6 @@ async function checkMalformed(report: Report) uses io, alloc {
     await summarizeText(
       multipartType(),
       `--${BOUNDARY}\r\nContent-Disposition: form-data; name="a\r\n\r\nx\r\n--${BOUNDARY}--`,
-      options,
     ),
     "error: malformed message: a quoted parameter value is not closed",
   )
@@ -461,69 +441,59 @@ async function checkMalformed(report: Report) uses io, alloc {
     await summarizeText(
       multipartType(),
       `--${BOUNDARY}junk\r\n${head}\r\n\r\nx\r\n--${BOUNDARY}--`,
-      options,
     ),
     "error: malformed message: a boundary line does not end with a line break",
   )
-  const smallHead = FormOptions { maxParts: 10, maxPartHeaderBytes: 20, maxPartBytes: 1000 }
+  const bigHead = `--${BOUNDARY}\r\nContent-Disposition: form-data; name="a"\r\nX-Padding: ${Options.withDefault(Str.repeat("p", 20000), "")}\r\n\r\nx\r\n--${BOUNDARY}--`
   expectContains(
     report,
-    "limits: a part head over the limit",
-    await summarizeText(multipartType(), closed, smallHead),
+    "limits: a part head over 16 KiB",
+    await summarizeText(multipartType(), bigHead),
     "error: part header too large",
   )
-  const bigHead = `--${BOUNDARY}\r\nContent-Disposition: form-data; name="a"\r\nX-Padding: ${Options.withDefault(Str.repeat("p", 200), "")}`
+  const endlessHead = `--${BOUNDARY}\r\nContent-Disposition: form-data; name="a"\r\nX-Padding: ${Options.withDefault(Str.repeat("p", 20000), "")}`
   expectContains(
     report,
-    "limits: a part head over the limit that never ends",
-    await summarizeText(multipartType(), bigHead, smallHead),
+    "limits: a part head over 16 KiB that never ends",
+    await summarizeText(multipartType(), endlessHead),
     "error: part header too large",
   )
-  const twoParts = `--${BOUNDARY}\r\n${head}\r\n\r\n1\r\n--${BOUNDARY}\r\n${head}\r\n\r\n2\r\n--${BOUNDARY}--`
-  const oneAllowed = FormOptions { maxParts: 1, maxPartHeaderBytes: 1000, maxPartBytes: 1000 }
-  expectText(
+  const onePart = `--${BOUNDARY}\r\n${head}\r\n\r\n1\r\n`
+  const manyParts = Options.withDefault(Str.repeat(onePart, 1001), "")
+  const manyLines = await summarizeText(multipartType(), `${manyParts}--${BOUNDARY}--`)
+  expectContains(report, "limits: more than 1000 parts", manyLines, "\nerror: parts too large")
+  const allowedParts = Options.withDefault(Str.repeat(onePart, 1000), "")
+  expect(
     report,
-    "limits: too many parts",
-    await summarizeText(multipartType(), twoParts, oneAllowed),
-    "a|-|-|1\nerror: parts too large",
+    "limits: 1000 parts are read",
+    !Str.contains(await summarizeText(multipartType(), `${allowedParts}--${BOUNDARY}--`), "error:"),
   )
-  const smallPart = FormOptions { maxParts: 10, maxPartHeaderBytes: 1000, maxPartBytes: 3 }
+  let narrow = buildRequest(
+    multipartType(),
+    Bodies.fromText(`--${BOUNDARY}\r\n${head}\r\n\r\nabcdef\r\n--${BOUNDARY}--`),
+  )
+  narrow.body = Bodies.limit(narrow.body, 20)
   expectContains(
     report,
-    "limits: a part body over the limit",
-    await summarizeText(
-      multipartType(),
-      `--${BOUNDARY}\r\n${head}\r\n\r\nabcdef\r\n--${BOUNDARY}--`,
-      smallPart,
-    ),
-    "error: part too large",
-  )
-  expectText(
-    report,
-    "limits: a part body at the limit",
-    await summarizeText(
-      multipartType(),
-      `--${BOUNDARY}\r\n${head}\r\n\r\nabc\r\n--${BOUNDARY}--`,
-      smallPart,
-    ),
-    "a|-|-|abc",
+    "limits: the body of the request bounds a part",
+    await summarize(narrow, false),
+    "error: body too large",
   )
 }
 
 async function checkParameters(report: Report) uses io, alloc {
-  const options = Forms.defaultOptions()
   const empty = `--${BOUNDARY}\r\n\r\nbody\r\n--${BOUNDARY}--`
   expectContains(
     report,
     "head: a part with an empty head is Malformed",
-    await summarizeText(multipartType(), empty, options),
+    await summarizeText(multipartType(), empty),
     "error: malformed message: a part has no Content-Disposition",
   )
   const raw = `--${BOUNDARY}\r\nContent-Disposition: form-data; name="a"; filename="C:\\dir\\a.txt"\r\n\r\n1\r\n--${BOUNDARY}\r\nContent-Disposition: form-data; name="b"; filename="a\\"\r\n\r\n2\r\n--${BOUNDARY}--`
   expectText(
     report,
     "head: backslashes in a quoted value are kept",
-    await summarizeText(multipartType(), raw, options),
+    await summarizeText(multipartType(), raw),
     "a|C:\\dir\\a.txt|-|1\nb|a\\|-|2",
   )
   const failed = Requests.create(Method.Get, "http://127.0.0.1:1/")
@@ -647,7 +617,6 @@ async function checkFields(report: Report) uses io, alloc {
 async function checkMutations(report: Report) uses io, alloc {
   const sample = Bytes.fromString(buildSample())
   const length = Bytes.length(sample)
-  const options = Forms.defaultOptions()
   let random = Random.seeded(21)
   // Every prefix that stops before the end of the closing boundary is an error.
   const closing = `\r\n--${BOUNDARY}--`
@@ -656,7 +625,7 @@ async function checkMutations(report: Report) uses io, alloc {
   for (const cut of Ranges.between(0, closeEnd)) {
     const prefix = Options.withDefault(Bytes.slice(sample, 0, cut), sample)
     const request = buildRequest(multipartType(), Bodies.fromStream(generateChunks(prefix, 7)))
-    if (!Str.contains(await summarize(request, options, true), "error:")) {
+    if (!Str.contains(await summarize(request, true), "error:")) {
       accepted += 1
     }
   }
@@ -685,7 +654,7 @@ async function checkMutations(report: Report) uses io, alloc {
       data = Bytes.concat(Bytes.concat(before, changed), after)
     }
     const request = buildRequest(multipartType(), Bodies.fromStream(generateChunks(data, 11)))
-    const summary = await summarize(request, options, true)
+    const summary = await summarize(request, true)
     mutated += 1
     if (summary != original) {
       differing += 1
@@ -705,7 +674,7 @@ async function checkMutations(report: Report) uses io, alloc {
     }
     const data = Options.withDefault(Bytes.fromHex(hex), Bytes.fromString(""))
     const request = buildRequest(multipartType(), Bodies.fromStream(generateChunks(data, 13)))
-    if (!Str.contains(await summarize(request, options, true), "error:")) {
+    if (!Str.contains(await summarize(request, true), "error:")) {
       noisy += 1
     }
   }
@@ -723,7 +692,7 @@ async function checkMutations(report: Report) uses io, alloc {
     const noise = Options.withDefault(Bytes.fromHex(hex), Bytes.fromString(""))
     const data = Bytes.concat(Bytes.fromString(`--${BOUNDARY}\r\n`), noise)
     const request = buildRequest(multipartType(), Bodies.fromStream(generateChunks(data, 9)))
-    if (!Str.contains(await summarize(request, options, true), "error:")) {
+    if (!Str.contains(await summarize(request, true), "error:")) {
       headed += 1
     }
   }
@@ -761,7 +730,7 @@ async function routeForms(request: Request): Response uses io, alloc {
     return Responses.text(200, text)
   }
   if (path == "/parts") {
-    const text = await summarize(request, Forms.defaultOptions(), true)
+    const text = await summarize(request, true)
     return Responses.text(200, text)
   }
   return Responses.text(404, "no such route")
@@ -893,7 +862,7 @@ async function checkNet(report: Report) uses io, alloc {
 // The summary of the sample with the contents in hex, as the server writes it.
 async function hexSummary(): string uses io, alloc {
   const request = buildRequest(multipartType(), Bodies.fromText(buildSample()))
-  return await summarize(request, Forms.defaultOptions(), true)
+  return await summarize(request, true)
 }
 
 async function acceptTask(listener: Listener): Result<Connection, HttpError> uses io, alloc {

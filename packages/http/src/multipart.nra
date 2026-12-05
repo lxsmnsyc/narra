@@ -17,9 +17,6 @@ import { Cell } from "std/cell"
 import { Header, Headers } from "http/headers"
 import { HttpError } from "http/error"
 
-// A limit that no part reaches, for reading a part only to skip it.
-const UNLIMITED = 4611686018427387904
-
 /// The state of one walk through a multipart body. Copies share the state. The buffer holds bytes
 /// that are read from the source and not yet used.
 export struct Reader {
@@ -101,7 +98,7 @@ export async function nextPart(
       return Err(error)
     }
   } else if (Cells.get(reader.inPart)) {
-    for await (const piece of streamPartBody(reader, UNLIMITED)) {
+    for await (const piece of streamPartBody(reader)) {
       if (piece is Err(error)) {
         return Err(error)
       }
@@ -136,23 +133,16 @@ export async function nextPart(
 }
 
 /// The body of the current part as a stream, which ends at the delimiter of the next boundary.
-/// The delimiter is used up, so nextPart goes on from there. More than maxPartBytes bytes give
-/// Err(TooLarge("part")), and a body that ends first gives Err(Malformed).
+/// The delimiter is used up, so nextPart goes on from there. A body that ends first gives
+/// Err(Malformed).
 export async function* streamPartBody(
   reader: Reader,
-  maxPartBytes: int,
 ): AsyncGenerator<Result<bytes, HttpError>> uses (io, alloc) {
   const delimiterLength = Bytes.length(reader.delimiter)
-  let total = 0
   while (true) {
     const buffer = Cells.get(reader.buffer)
     const found = findBytes(buffer, reader.delimiter)
     if (found is Some(position)) {
-      total += position
-      if (total > maxPartBytes) {
-        yield Err(HttpError.TooLarge("part"))
-        return
-      }
       if (position > 0) {
         yield Ok(takeFront(reader, position))
       }
@@ -163,11 +153,6 @@ export async function* streamPartBody(
     // The end of the buffer may be the start of a delimiter, so it stays until more arrives.
     const safe = Bytes.length(buffer) - (delimiterLength - 1)
     if (safe > 0) {
-      total += safe
-      if (total > maxPartBytes) {
-        yield Err(HttpError.TooLarge("part"))
-        return
-      }
       yield Ok(takeFront(reader, safe))
     }
     const filled = await fillBuffer(reader)

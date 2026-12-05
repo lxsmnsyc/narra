@@ -1,7 +1,7 @@
 ---
 id: narrac-changeset
 title: "narrac changeset: workspace releases in the compiler"
-status: active
+status: done
 priority: should
 type: feature
 story: 
@@ -18,7 +18,7 @@ spike: false
 hypothesis:
 verify: 
 exclusive: []
-fulfilled_by:
+fulfilled_by: PR #177
 gate: false
 added: 2026-12-05
 spent:

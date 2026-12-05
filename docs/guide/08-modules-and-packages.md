@@ -391,7 +391,7 @@ The commands take a folder, and the folder decides how much work they do:
 
 `narrac changeset` turns the changes of a workspace into new versions, changelogs and git tags. A contributor writes a small file under `.changeset/` that names the members a change touches and how big it is. When it is time to release, one command applies the pending files. Run all four commands from the workspace root.
 
-A member takes part when its `[package]` table has both a `name` and a `version`. A package with no version, such as a tool that nobody publishes, is left out. A member depends on another member when its `[dependencies]` table has `name = { workspace = true }`.
+A member takes part when its `[package]` table has both a `name` and a `version`. A member without a `version` is never released: it gets no new version, no changelog and no tag, and `add` does not accept its name. Leave the `version` out of a program that nobody publishes, such as an example. A member depends on another member when its `[dependencies]` table has `name = { workspace = true }`.
 
 ```sh
 narrac changeset add core:minor docs:patch -m "Add streaming reads."

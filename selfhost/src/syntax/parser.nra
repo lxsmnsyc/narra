@@ -108,6 +108,7 @@ import {
   noteNode,
   buildTrivia,
   getPosKey,
+  FOR_AWAIT_PAREN_LETTER,
   getIdKey,
   getDeclPos,
   getStmtPos,
@@ -2792,6 +2793,16 @@ function parseReferenceFor(
   )
 }
 
+function expectForAwaitParen(mutable parser: Parser, awaitPos: Option<Pos>) uses alloc {
+  // In `for await`, the `(` gets a trivia node of its own, keyed by the `await`, so a comment next
+  // to it stays there and the `await` is not the node that precedes the comments of the head.
+  const parenIndex = parser.index
+  expect(mutable parser, SYMBOL_LEFT_PAREN)
+  if (awaitPos is Some(written)) {
+    noteKey(mutable parser, getPosKey(FOR_AWAIT_PAREN_LETTER, written), parenIndex)
+  }
+}
+
 function parseForAwait(mutable parser: Parser): Option<Pos> uses alloc {
   // `for await`: the keyword gets a trivia node of its own, so a comment on
   // either side of it stays there.
@@ -3077,7 +3088,7 @@ function parseStmtBody(mutable parser: Parser): Stmt {
   if (isAt(parser, SYMBOL_KEYWORD_FOR)) {
     advance(mutable parser)
     const awaitPos = parseForAwait(mutable parser)
-    expect(mutable parser, SYMBOL_LEFT_PAREN)
+    expectForAwaitParen(mutable parser, awaitPos)
     if (isAt(parser, SYMBOL_KEYWORD_MUTABLE) || isMarkedEntries(parser)) {
       return parseReferenceFor(mutable parser, pos, awaitPos)
     }
@@ -3402,6 +3413,12 @@ function parseBinary(mutable parser: Parser, level: int): Expr {
       return left
     }
     advance(mutable parser)
+    if (parser.collector.enabled) {
+      const operatorEnd = getPosKey("o", getEndPos(parser))
+      Sets.add(mutable parser.collector.operatorEnds, operatorEnd)
+      const operatorStart = getPosKey("o", getPos(token))
+      Sets.add(mutable parser.collector.operatorStarts, operatorStart)
+    }
     const right = parseBinary(mutable parser, level + 1)
     left = Expr.BinaryExpr(newId(mutable parser), getPos(token), token.text, left, right)
     noteExpr(mutable parser, startIndex, left)

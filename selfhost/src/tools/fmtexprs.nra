@@ -53,6 +53,7 @@ import {
   getStartOffset,
   hasDangling,
   hasLeading,
+  hasLeadingLineAnchor,
   hasTrailing,
   hasCommentInParens,
   getCommentStartBefore,
@@ -629,13 +630,33 @@ function printIs(
   if (hoisted.count == 0 && !hasLeading(source, getIdKey(getPatternId(pattern)))) {
     return createConcat([left, createText(" is "), printPattern(source, pattern)])
   }
-  let parts: Array<Document> = [left, createText(" is"), hoisted.inline, hoisted.suffix]
+  let parts: Array<Document> = [left, createText(" is")]
   if (hoisted.hasLine) {
     Arrays.push(mutable parts, Document.BreakParent)
   }
+  const patternDocument = printPattern(hoisted.printer, pattern)
+  // With block comments only, a line comment inside the pattern waits for the end of the line and
+  // must not break the line before the pattern, or a second run would not.
+  if (!hoisted.hasLine && !hasLeadingLineAnchor(source, getIdKey(getPatternId(pattern)))) {
+    // The pattern is indented only when the line breaks, so a comment that waits for the end of the
+    // line stays at the indentation it has when the output is read again.
+    // The group id is the id of the pattern, so no other `is` shares it.
+    const groupId = getPatternId(pattern)
+    Arrays.push(
+      mutable parts,
+      createIndent(createConcat([hoisted.inline, Document.Group(Document.Line, groupId)])),
+    )
+    Arrays.push(
+      mutable parts,
+      Document.IfBreak(createIndent(patternDocument), patternDocument, groupId),
+    )
+    return createConcat(parts)
+  }
+  // The comments after `is` are indented like the pattern, which is where they lead it when the
+  // output is read again.
   Arrays.push(
     mutable parts,
-    createIndent(createConcat([Document.Line, printPattern(hoisted.printer, pattern)])),
+    createIndent(createConcat([hoisted.inline, hoisted.suffix, Document.Line, patternDocument])),
   )
   return createGroup(createConcat(parts))
 }
@@ -697,9 +718,11 @@ function printBinaryChain(
       first = left
       // Keep walking when the left operand continues the same chain.
       if (left is Expr.BinaryExpr(leftId, _, leftOperator, _, _)) {
+        // Parentheses that a comment inside them drops leave the chain as it reads when formatted
+        // again.
         if (
           getBinaryPrecedence(leftOperator) == precedence &&
-            !isParenthesized(printer, leftId) &&
+            (!isParenthesized(printer, leftId) || dropsParentheses(printer, left)) &&
             !hasAttached(printer, getIdKey(leftId))
         ) {
           current = left

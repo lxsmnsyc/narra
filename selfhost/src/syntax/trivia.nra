@@ -17,7 +17,8 @@
 // initializer, field pattern), `v` variant, `a` match arm, `i` import,
 // `b` block, `x` extern block (its members are `d` declarations), `r`
 // the closing brace of an extern block, `l` its library name and `k` its `from`
-// keyword (keyed at the library's position). The position is the node's `pos`
+// keyword (keyed at the library's position), `p` the `(` of a `for await` head (keyed at the
+// position of its `await`). The position is the node's `pos`
 // field, not its first token (a declaration's `pos` is its keyword, after
 // `export`). The root, the file, has the key `file`.
 //
@@ -94,6 +95,10 @@ export struct Collector {
   // keys of expressions that the parser read first and then turned into a larger node (the name of
   // a struct or map literal): they have no printer of their own, so they take no comments
   droppedKeys: Set<string>
+  // the end of every binary operator token, as a position key
+  operatorEnds: Set<string>
+  // the start of every binary operator token, as a position key
+  operatorStarts: Set<string>
 }
 
 export function createCollector(enabled: bool): Collector uses alloc {
@@ -106,10 +111,15 @@ export function createCollector(enabled: bool): Collector uses alloc {
     convertedKeys: Sets.create(),
     convertedAnchors: Map {},
     droppedKeys: Sets.create(),
+    operatorEnds: Sets.create(),
+    operatorStarts: Sets.create(),
   }
 }
 
 // ---- Keys
+
+// The letter of the key of the `(` in `for await (`.
+export const FOR_AWAIT_PAREN_LETTER = "p"
 
 export function getPosKey(letter: string, pos: Pos): string uses alloc {
   return `${letter}${Int.toString(pos.line)}:${Int.toString(pos.column)}`
@@ -406,6 +416,43 @@ function isFollowedByOperator(
   return false
 }
 
+function followsBinaryOperator(
+  lines: Array<string>,
+  comment: Comment,
+  operatorEnds: Set<string>,
+): bool uses alloc {
+  // The last token before the comment on its line is the operator of a binary expression.
+  if (comment.pos.line < 1 || comment.pos.line > Arrays.length(lines)) {
+    return false
+  }
+  const characters = Str.chars(lines[comment.pos.line - 1])
+  let index = comment.pos.column - 2
+  while (index >= 0 && isSpace(characters[index])) {
+    index--
+  }
+  if (index < 0) {
+    return false
+  }
+  return Sets.has(operatorEnds, getPosKey("o", Pos { line: comment.pos.line, column: index + 2 }))
+}
+
+function isBeforeBinaryOperator(
+  lines: Array<string>,
+  position: Pos,
+  operatorStarts: Set<string>,
+): bool uses alloc {
+  // The next token after the position, on its line, is the operator of a binary expression.
+  if (position.line < 1 || position.line > Arrays.length(lines)) {
+    return false
+  }
+  const characters = Str.chars(lines[position.line - 1])
+  let index = position.column - 1
+  while (index < Arrays.length(characters) && isSpace(characters[index])) {
+    index++
+  }
+  return Sets.has(operatorStarts, getPosKey("o", Pos { line: position.line, column: index + 1 }))
+}
+
 function isOnlySpaceBetween(
   lines: Array<string>,
   comment: Comment,
@@ -542,6 +589,8 @@ function attachComments(
   comments: Array<Comment>,
   lines: Array<string>,
   inner: Array<NodeRecord>,
+  operatorEnds: Set<string>,
+  operatorStarts: Set<string>,
 ): Map<string, Array<Attached>> uses alloc {
   let attached: Map<string, Array<Attached>> = Map {}
   let previousLeading = ""
@@ -566,6 +615,7 @@ function attachComments(
     }
     // the last child before the comment and the first one after it
     let preceding = ""
+    let precedingChild = -1
     let following = ""
     let followingStart = Pos { line: 0, column: 0 }
     let isInPrecedingParens = false
@@ -577,7 +627,14 @@ function attachComments(
         if (substring(record.key, 0, 1) == "@") {
           continue
         }
+        // After the `(` of `for await (` the head reads like the head of a plain `for`, where no
+        // keyword node precedes a comment.
+        if (substring(record.key, 0, 1) == FOR_AWAIT_PAREN_LETTER) {
+          preceding = ""
+          continue
+        }
         preceding = record.key
+        precedingChild = child
         // the closer is the one of parentheses written around the preceding node
         isInPrecedingParens =
           !isBefore(records[child].end, comment.end) && !isSamePos(records[child].end, record.end)
@@ -604,12 +661,14 @@ function attachComments(
       addAttached(mutable attached, following, commentIndex, Placement.Leading)
     } else if (comment.ownLine) {
       // A block comment inside the parentheses of the preceding node, after a comment that trails
-      // it, trails it too, to keep the order.
+      // it, trails it too, to keep the order. Not when a binary operator follows the parentheses:
+      // they go away, and the comment then leads the operand after the operator.
       const staysBehind =
         isInPrecedingParens &&
           preceding != "" &&
           preceding == previousTrailing &&
-          comment.kind is CommentKind.Block
+          comment.kind is CommentKind.Block &&
+          !isBeforeBinaryOperator(lines, records[precedingChild].end, operatorStarts)
       if (following != "" && !staysBehind) {
         addAttached(mutable attached, following, commentIndex, Placement.Leading)
       } else if (preceding != "") {
@@ -618,8 +677,16 @@ function attachComments(
         addAttached(mutable attached, scopeKey, commentIndex, Placement.Dangling)
       }
     } else if (endsLineAfterComments(lines, comments, commentIndex)) {
-      // After a comment that leads the next node, this one leads it too, to keep the order.
-      if (following != "" && following == previousLeading) {
+      // After a comment that leads the next node, this one leads it too, to keep the order. A
+      // comment behind a binary operator that follows parentheses leads the operand after it, as the
+      // parentheses have no room for it.
+      if (
+        following != "" &&
+          (following == previousLeading ||
+            (preceding != "" &&
+              !isSamePos(records[precedingChild].end, inner[precedingChild].end) &&
+              followsBinaryOperator(lines, comment, operatorEnds)))
+      ) {
         addAttached(mutable attached, following, commentIndex, Placement.Leading)
       } else if (preceding != "") {
         addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
@@ -632,7 +699,16 @@ function attachComments(
       if (
         preceding != "" && following != "" && isFollowedByOperator(lines, comment, followingStart)
       ) {
-        addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
+        // Behind a line comment that trails the parenthesized preceding node, the comment waits
+        // for the parentheses to go away and leads the operand after the operator.
+        if (
+          previousTrailing == preceding &&
+            !isSamePos(records[precedingChild].end, inner[precedingChild].end)
+        ) {
+          addAttached(mutable attached, following, commentIndex, Placement.Leading)
+        } else {
+          addAttached(mutable attached, preceding, commentIndex, Placement.Trailing)
+        }
       } else if (following != "") {
         addAttached(mutable attached, following, commentIndex, Placement.Leading)
       } else if (preceding != "") {
@@ -759,7 +835,15 @@ export function buildTrivia(
   }
   const tree = buildTree(records)
   const inner = getInnerRanges(records, tree, collector.insideParens, collector.convertedKeys)
-  let attached = attachComments(records, tree, comments, lines, inner)
+  let attached = attachComments(
+    records,
+    tree,
+    comments,
+    lines,
+    inner,
+    collector.operatorEnds,
+    collector.operatorStarts,
+  )
   // The comments of a returned conditional follow the `if` that replaced it.
   for (const key of Arrays.values(Maps.keys(collector.convertedAnchors))) {
     if (collector.convertedAnchors[key] is Some(anchor)) {

@@ -94,6 +94,8 @@ An alias gives a copy of the node that its anchor marks. An anchor belongs to it
 - `maxAliasNodes` (default 100000) is the most nodes that aliases may copy in total. A file that expands exponentially, such as nested aliases of aliases, fails with an error instead of using all the memory.
 - `mergeKeys` (default `true`) turns merge keys on or off.
 
+Aliases have one more limit that has no option: the text they copy, counted in source bytes of the anchored nodes, may total 1 MiB plus 16 times the size of the input. A large anchor that many aliases point at stays under the node limit but would still use gigabytes, so the reader fails with `aliases copy more text than the input size allows` before it copies the value.
+
 ## Writing
 
 `stringify` writes block style, with the fields of a mapping in order and sequences indented under their key. An empty list is `[]` and an empty record is `{}`. A string is written plain unless it would read back as another type or break the syntax, such as `"true"`, `"123"`, `""`, a string with leading or trailing spaces, or one that holds `: ` or ` #`. Those are double-quoted. A string with line breaks is a `|` block. Floats keep a `.0` when they are whole, and `.inf`, `-.inf` and `.nan` are written by name. The writer makes no anchors.

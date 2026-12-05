@@ -96,11 +96,19 @@ struct Props {
   tag: string
   start: int
   countAtStart: int
+  bytesAtStart: int
 }
+
+// The total bytes that aliases may copy: this much, plus 16 times the size of the input. A node
+// that holds large text and is aliased many times stays far below the node limit but would still
+// use gigabytes.
+const ALIAS_BYTES_FREE = 1048576
+const ALIAS_BYTES_PER_INPUT_BYTE = 16
 
 struct Anchor {
   value: Value
   size: int
+  bytes: int
   text: string
 }
 
@@ -163,6 +171,7 @@ struct Parser {
   handles: Map<string, string>
   nodeCount: int
   aliasNodes: int
+  aliasBytes: int
   lastText: string
 }
 
@@ -265,6 +274,7 @@ function createParser(text: string, options: ReadOptions): Parser uses alloc {
     handles: Map {},
     nodeCount: 0,
     aliasNodes: 0,
+    aliasBytes: 0,
     lastText: "",
   }
 }
@@ -483,6 +493,7 @@ function createEmptyProps(parser: Parser): Props {
     tag: "",
     start: parser.position,
     countAtStart: parser.nodeCount,
+    bytesAtStart: parser.aliasBytes,
   }
 }
 
@@ -691,7 +702,14 @@ function completeHead(value: Result<Value, YamlError>): Result<Head, YamlError> 
   return Ok(Head {
     kind: HeadKind.Complete,
     value: value.value,
-    props: Props { present: false, anchor: "", tag: "", start: 0, countAtStart: 0 },
+    props: Props {
+      present: false,
+      anchor: "",
+      tag: "",
+      start: 0,
+      countAtStart: 0,
+      bytesAtStart: 0,
+    },
     column: 0,
     pending: None,
   })
@@ -850,6 +868,7 @@ function mergeProps(
       tag: second.tag,
       start: second.start,
       countAtStart: second.countAtStart,
+      bytesAtStart: second.bytesAtStart,
     })
   }
   if (!second.present) {
@@ -859,6 +878,7 @@ function mergeProps(
       tag: first.tag,
       start: first.start,
       countAtStart: first.countAtStart,
+      bytesAtStart: first.bytesAtStart,
     })
   }
   if (first.anchor != "" && second.anchor != "") {
@@ -881,6 +901,7 @@ function mergeProps(
     tag,
     start: first.start,
     countAtStart: first.countAtStart,
+    bytesAtStart: first.bytesAtStart,
   })
 }
 
@@ -1205,6 +1226,7 @@ function mergeSources(value: Value): Option<Array<Map<string, Value>>> from valu
 function readProperties(mutable parser: Parser): Result<Props, YamlError> uses alloc {
   const start = parser.position
   const countAtStart = parser.nodeCount
+  const bytesAtStart = parser.aliasBytes
   let anchor = ""
   let tag = ""
   let hasAnchor = false
@@ -1246,7 +1268,7 @@ function readProperties(mutable parser: Parser): Result<Props, YamlError> uses a
   if (hasAnchor) {
     parser.open[anchor] = true
   }
-  return Ok(Props { present: true, anchor, tag, start, countAtStart })
+  return Ok(Props { present: true, anchor, tag, start, countAtStart, bytesAtStart })
 }
 
 function isCoreTagName(name: string): bool {
@@ -1329,7 +1351,13 @@ function registerAnchor(mutable parser: Parser, props: Props, value: Value) uses
   if (size < 1) {
     size = 1
   }
-  parser.anchors[props.anchor] = Anchor { value, size, text: parser.lastText }
+  // The bytes an alias copies: the source of the node, plus what aliases inside it copied
+  let sourceBytes = parser.position - props.start
+  if (sourceBytes < 1) {
+    sourceBytes = 1
+  }
+  const bytes = sourceBytes + (parser.aliasBytes - props.bytesAtStart)
+  parser.anchors[props.anchor] = Anchor { value, size, bytes, text: parser.lastText }
   Maps.remove(mutable parser.open, props.anchor)
 }
 
@@ -1412,6 +1440,12 @@ function readAlias(mutable parser: Parser): Result<Token, YamlError> uses alloc 
   if (parser.anchors[name] is Some(anchor)) {
     parser.aliasNodes += anchor.size
     parser.nodeCount += anchor.size
+    parser.aliasBytes += anchor.bytes
+    if (
+      parser.aliasBytes > ALIAS_BYTES_FREE + ALIAS_BYTES_PER_INPUT_BYTE * Str.length(parser.text)
+    ) {
+      return fail(parser, start, "aliases copy more text than the input size allows")
+    }
     if (parser.aliasNodes > parser.options.maxAliasNodes) {
       return fail(
         parser,

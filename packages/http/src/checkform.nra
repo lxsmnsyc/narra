@@ -171,6 +171,7 @@ export async function runFormChecks(report: Report) uses io, alloc {
   await checkFields(report)
   await checkMutations(report)
   await checkNet(report)
+  await checkServerBodyLimit(report)
   checkCurl(report)
 }
 
@@ -855,6 +856,38 @@ async function checkNet(report: Report) uses io, alloc {
     "wire: the server survives",
     await readReply(await post(port, "/text", plain, Bytes.fromString("x"))),
     "200 text:x",
+  )
+  Async.cancel(server)
+}
+
+async function checkServerBodyLimit(report: Report) uses io, alloc {
+  const listener = Net.listen("127.0.0.1", 0)
+  if (listener is Err(_)) {
+    expect(report, "forms: the limited test server listens", false)
+    return
+  }
+  const port = Net.localPort(listener.value)
+  let options = Server.defaultOptions()
+  options.maxBodyBytes = 200
+  const server = Server.serve(listener.value, options, routeForms)
+  const filler = Options.withDefault(Str.repeat("x", 1000), "")
+  const upload = Bytes.fromString(
+    `--${BOUNDARY}\r\nContent-Disposition: form-data; name="a"\r\n\r\n${filler}\r\n--${BOUNDARY}--`,
+  )
+  const created = Requests.create(Method.Post, `http://127.0.0.1:${Int.toString(port)}/parts`)
+  if (created is Err(_)) {
+    expect(report, "forms: the limited request is built", false)
+    Async.cancel(server)
+    return
+  }
+  let request = copy(created.value)
+  Fields.add(mutable request.headers, "Content-Type", multipartType())
+  request.body = Bodies.fromStream(generateChunks(upload, 100))
+  expectContains(
+    report,
+    "wire: the server body limit bounds a multipart part",
+    await readReply(await Client.send(request, Client.defaultOptions())),
+    "413 the body is too large",
   )
   Async.cancel(server)
 }

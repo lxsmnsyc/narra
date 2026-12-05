@@ -2157,11 +2157,12 @@ Fix: import one of those modules instead.
 
 ```text
 the source %s is a link to a file outside the package
+the source %s cannot be resolved to a real path
 ```
 
 A `.nra` file or folder under `src/` is a symbolic link whose real path is outside the package's `src/` folder. The compiler reads module sources from inside the package only.
 
-Fix: copy the file into `src/`, or remove the link.
+Fix: copy the file into `src/`, or remove the link. A link that does not resolve is the same error.
 
 #### E0480
 

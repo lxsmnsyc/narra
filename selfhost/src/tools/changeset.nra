@@ -236,11 +236,20 @@ export function applyVersion(root: string): Outcome uses io, alloc {
   // A journal left by a failed run holds the plan that run committed to; finish it, plan nothing new
   const journalPath = `${root}/.changeset/${JOURNAL_NAME}`
   if (Fs.exists(journalPath)) {
+    let resumedLines = ["finished the version run that failed before"]
+    const saved = Fs.readText(journalPath)
+    if (saved is Ok(savedText)) {
+      for (const line of splitString(savedText, "\n")) {
+        if (Str.startsWith(line, "note ")) {
+          Arrays.push(mutable resumedLines, Str.sliceFrom(line, 5))
+        }
+      }
+    }
     const resumed = finishJournal(journalPath)
     if (resumed is Err(message)) {
       return fail([message])
     }
-    return Outcome { exitCode: 0, lines: ["finished the version run that failed before"] }
+    return Outcome { exitCode: 0, lines: resumedLines }
   }
   const members = loadMembers(root)
   if (members is Err(message)) {
@@ -304,6 +313,9 @@ export function applyVersion(root: string): Outcome uses io, alloc {
   }
   for (const changeset of changesets.value) {
     Arrays.push(mutable journal, `remove ${changeset.file}`)
+  }
+  for (const line of lines) {
+    Arrays.push(mutable journal, `note ${line}`)
   }
   const journalTemporary = `${journalPath}.tmp`
   const journalWritten = Fs.writeText(journalTemporary, `${Str.join(journal, "\n")}\n`)

@@ -10,7 +10,7 @@ Add this line to the `[dependencies]` table of your `narra.toml`:
 
 ```toml
 [dependencies]
-http = { git = "https://github.com/lxsmnsyc/narra", version = "0.1.0" }
+http = { git = "https://github.com/lxsmnsyc/narra", version = "0.2.0" }
 ```
 
 It needs narrac 0.2.0 or later. The next `narrac build` downloads the package and records it in `narra.lock`. Then import the modules you need:
@@ -121,7 +121,7 @@ if (response is Ok(found)) {
 `get(url)` sends a `GET` with default options. `send(request, options)` sends any request. Both give `Result<Response, HttpError>`: an HTTP status such as 404 is a response, and an `Err` means that no response could be read.
 
 - **One connection per request.** `send` opens a connection, writes the request with `Connection: close` and reads the response. There is no pooling. A request that carries `Connection: Upgrade` keeps its own `Connection` header, so a server can switch protocols. The client sets `Content-Length` or `Transfer-Encoding` from the body and drops any that the caller gave. It skips up to ten interim `1xx` responses before the answer.
-- **The body is a stream.** `send` returns as soon as the head of the response has arrived. Read the body with `Bodies.readAll(body)` or step through `Bodies.chunks(body)`. The connection stays open until the body is read to its end or dropped. A response body over `ClientOptions.maxBodyBytes` (64 MiB by default) gives `TooLarge("body")` from any reader.
+- **The body is a stream.** `send` returns as soon as the head of the response has arrived. Read the body with `Bodies.readAll(body)` or step through `Bodies.chunks(body)`. The connection stays open until the body is read to its end or dropped. A response body has no limit. Use `Bodies.limit(response.body, maxBytes)` to cap one, and any reader then gives `TooLarge("body")` once it is over.
 - **Request bodies.** Build one with `Bodies.fromText`, `Bodies.fromBytes`, `Bodies.fromStream`, `Bodies.fromForm` or `Bodies.fromQuery`, and pass it to `Requests.createWithBody(method, url, body)`. A stream is sent chunked. The client writes `Content-Type` from the body unless the request has one already.
 - **Redirects.** `ClientOptions.maxRedirects` is 0 by default, so a redirect is returned as it is. With a higher number, the client follows 301, 302, 303, 307 and 308. A 303, and a 301 or 302 after a `POST`, continue as a `GET`. A 307 or 308 is followed with a text or bytes body sent again. A redirect that would need a stream body sent again is returned as it is. `Authorization` and `Cookie` are dropped when the redirect goes to another host or port.
 - **Timeout.** `ClientOptions.timeout` is the longest wait for the server in one step: connecting, writing, or reading. `None` waits as long as the server does.
@@ -174,7 +174,7 @@ As in the Fetch API, a body is a stream to you. You make one with `Bodies.empty(
 
 The limit belongs to the body, so a reader takes no limit argument.
 
-- A body that arrived on a connection carries the limit of the side that read it: `ServerOptions.maxBodyBytes` for a request and `ClientOptions.maxBodyBytes` for a response. Any reader (`readAll`, `readText`, `readJson`, `chunks`, `Forms.readFields`) gives `TooLarge("body")` once more bytes have come.
+- A body that arrived on a connection carries the limit of the side that read it: `ServerOptions.maxBodyBytes` for a request. A response has no limit on the client, so put `Bodies.limit(response.body, maxBytes)` on a body from a source you do not trust. Any reader (`readAll`, `readText`, `readJson`, `chunks`, `Forms.readFields`) gives `TooLarge("body")` once more bytes have come.
 - A body that your program built (`fromText`, `fromBytes`, `fromStream`, `fromForm`, `fromQuery`) has no limit. `readAll`, `readText` and `readJson` hold the whole body in memory, so a stream from a source you do not control should go through `Bodies.limit` first.
 - `Bodies.limit(body, maxBytes)` gives the same body with a limit for one route or one call. It can only make a limit tighter: a body that has a lower limit keeps it.
 
@@ -240,12 +240,12 @@ async function handleForm(request: Request): Response uses io, alloc {
 }
 ```
 
-`Forms.parts(request, options)` is for uploads. It is an async stream of `Result<FormPart, HttpError>`, one value for each part of a multipart request. A `FormPart` has `name`, `filename` (set for a file input), `contentType` (what the part says about its content) and `body`, a stream. The body reads the request as it arrives, so a large file is never held whole.
+`Forms.parts(request)` is for uploads. It is an async stream of `Result<FormPart, HttpError>`, one value for each part of a multipart request. A `FormPart` has `name`, `filename` (set for a file input), `contentType` (what the part says about its content) and `body`, a stream. The body reads the request as it arrives, so a large file is never held whole.
 
 ```narra fragment
 async function handleUpload(request: Request): Response uses io, alloc {
   let received = 0
-  for await (const piece of Forms.parts(request, Forms.defaultOptions())) {
+  for await (const piece of Forms.parts(request)) {
     if (piece is Err(error)) {
       return Responses.text(400, Errors.describe(error))
     }
@@ -262,8 +262,8 @@ async function handleUpload(request: Request): Response uses io, alloc {
 ```
 
 - **Read a part before the next one.** The parts share the request body. A part that is not read is skipped when the stream goes on, and it cannot be read afterwards.
-- **Limits.** `FormOptions { maxParts, maxPartHeaderBytes, maxPartBytes }` bounds the number of parts, the head of one part and the body of one part. `Forms.defaultOptions()` gives 1000 parts, 16 KiB of head and 16 MiB of body. A request that passes one gives `TooLarge("parts")`, `TooLarge("part header")` or `TooLarge("part")`.
-- **Total limit.** The limit of the body of the request bounds all the parts together: `maxBodyBytes` of the server, `maxBodyBytes` of the client for a response, or a `Bodies.limit` that you set. The `FormOptions` limits are not limits of the body: they bound the parts one by one.
+- **Limits.** A multipart body may have 1000 parts, and the head of one part may have 16 KiB. A request that passes one gives `TooLarge("parts")` or `TooLarge("part header")`. These two limits are fixed and protect the parser.
+- **Total limit.** The limit of the body of the request bounds all the parts together, and so each part: `maxBodyBytes` of the server, or a `Bodies.limit` that you set on `request.body`. A response has no limit of its own. Use `Bodies.limit` on one part body to cap a single file.
 - **Errors.** A missing or bad boundary, a part head that is not valid or not finished, a part with no `name`, and a body that ends before its closing boundary give `Malformed`. The stream ends with that error.
 - **The format.** The boundary comes from the `Content-Type`, bare or in quotes, 1 to 70 characters. The text before the first boundary and after the closing one is ignored. A part needs `Content-Disposition: form-data; name="..."`, with an optional `filename="..."`, and may have its own `Content-Type`. `%22`, `%0D` and `%0A` in a name or filename are read as a quote, a carriage return and a line feed. A quoted value ends at the next quote and keeps its backslashes, so a Windows path stays as sent. A boundary may be split across any two pieces of the body.
 - **No other encoding.** Part headers must be UTF-8, `filename*` is not read, and `Content-Transfer-Encoding` is ignored.

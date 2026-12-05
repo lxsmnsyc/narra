@@ -31,21 +31,16 @@ const MAX_INTERIM = 10
 
 /// maxRedirects is how many redirects send follows: 0 returns every redirect response as it is.
 /// timeout is the longest wait for the server in one step (the connection, a write, a read),
-/// and None waits as long as the server does. maxBodyBytes caps the body of a response, and
-/// every reader of that body gives TooLarge("body") once it is over.
+/// and None waits as long as the server does. The body of a response has no limit: use
+/// Bodies.limit to cap one.
 export struct ClientOptions {
   maxRedirects: int
   timeout: Option<Duration>
-  maxBodyBytes: int
 }
 
-/// No redirects, a timeout of 30 seconds and 64 MiB of response body.
+/// No redirects and a timeout of 30 seconds.
 export function defaultOptions(): ClientOptions {
-  return ClientOptions {
-    maxRedirects: 0,
-    timeout: Some(Time.seconds(30)),
-    maxBodyBytes: 67108864,
-  }
+  return ClientOptions { maxRedirects: 0, timeout: Some(Time.seconds(30)) }
 }
 
 /// Fetches the url with a GET and the default options.
@@ -264,14 +259,7 @@ async function sendOnce(
       })
     }
     if (status >= 200) {
-      return openResponse(
-        connection,
-        leftover,
-        request.method,
-        parsed.value,
-        limit,
-        options.maxBodyBytes,
-      )
+      return openResponse(connection, leftover, request.method, parsed.value, limit)
     }
   }
   return Err(HttpError.Malformed("too many interim responses"))
@@ -287,7 +275,6 @@ function openResponse(
   method: Method,
   head: ResponseHead,
   limit: Option<Duration>,
-  maxBodyBytes: int,
 ): Result<Response, HttpError> from head uses alloc {
   const framing = Message.responseFraming(method, head.status, head.headers)
   if (framing is Err(rejection)) {
@@ -298,20 +285,16 @@ function openResponse(
     body = State.fromIncoming(
       Wire.streamLength(connection, leftover, count, limit, None),
       Some(count),
-      maxBodyBytes,
+      None,
     )
   } else if (framing.value is Framing.Chunked) {
     body = State.fromIncoming(
-      Wire.streamChunked(connection, leftover, maxBodyBytes, limit, None),
+      Wire.streamChunked(connection, leftover, None, limit, None),
       None,
-      maxBodyBytes,
+      None,
     )
   } else if (framing.value is Framing.UntilClose) {
-    body = State.fromIncoming(
-      Wire.streamUntilClose(connection, leftover, limit),
-      None,
-      maxBodyBytes,
-    )
+    body = State.fromIncoming(Wire.streamUntilClose(connection, leftover, limit), None, None)
   }
   return Ok(Response {
     status: head.status,

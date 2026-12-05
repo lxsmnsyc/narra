@@ -109,6 +109,8 @@ export function parseManifest(text: string): Result<Manifest, LoadError> uses al
   let inBinary = false
   let binaryName = ""
   let binaryEntry = ""
+  let seenTables: Set<string> = Sets.create()
+  let seenKeys: Set<string> = Sets.create()
   const lines = splitString(text, "\n")
   let index = 0
   while (index < Arrays.length(lines)) {
@@ -129,6 +131,7 @@ export function parseManifest(text: string): Result<Manifest, LoadError> uses al
       inBinary = table == "[[binary]]"
       binaryName = ""
       binaryEntry = ""
+      seenKeys = Sets.create()
       continue
     }
     if (Str.startsWith(line, "[")) {
@@ -140,6 +143,10 @@ export function parseManifest(text: string): Result<Manifest, LoadError> uses al
         inBinary = false
       }
       table = Str.trim(substring(line, 1, Str.length(line) - 1))
+      if (!Sets.add(mutable seenTables, table)) {
+        return Err(createError(lineNumber, "E0407", `the table [${table}] is written twice`))
+      }
+      seenKeys = Sets.create()
       if (table == "c" || Str.startsWith(table, "c.os.")) {
         const created = createCTable(table, lineNumber)
         if (created is Err(error)) {
@@ -182,6 +189,11 @@ export function parseManifest(text: string): Result<Manifest, LoadError> uses al
     }
     if (!known) {
       continue
+    }
+    // [dependencies], [overrides] and [exports] have their own error for a repeated name
+    const ownsRepeats = table == "dependencies" || table == "overrides" || table == "exports"
+    if (!Sets.add(mutable seenKeys, key) && !ownsRepeats) {
+      return Err(createError(lineNumber, "E0407", `the key ${key} is written twice in [${table}]`))
     }
     const parsed = parseValue(raw)
     if (parsed is Err(error)) {
@@ -665,6 +677,10 @@ export function isVersion(text: string): bool uses alloc {
   }
   for (const part of Arrays.values(parts)) {
     if (part == "") {
+      return false
+    }
+    // SemVer: a part has no leading zero unless it is 0 itself.
+    if (Str.length(part) > 1 && Str.byteAt(part, 0) == 48) {
       return false
     }
     for (const index of Ranges.between(0, Str.length(part))) {

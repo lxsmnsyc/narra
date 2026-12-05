@@ -1,0 +1,1083 @@
+// The changeset suite: `narrac changeset add | status | version | tag` on workspaces that a case
+// copies from testdata/changeset or writes into a scratch folder. The cases cover how the members
+// are found (`*`, `!`, versions, dependencies), the changeset file parser and a fuzz of damaged
+// files, the bump rules, the edit of the version line, the changelog text, the command line and
+// exit codes, a write that fails half way, and `status` and `tag` in scratch git repositories.
+// A git repository of a case has its own identity, no user or system configuration and no signing,
+// so no case reads or changes the configuration of whoever runs it.
+import * as Arrays from "std/array"
+import * as Fs from "std/fs"
+import * as Int from "std/int"
+import * as Options from "std/option"
+import * as Path from "std/path"
+import * as Random from "std/random"
+import * as Ranges from "std/range"
+import * as Str from "std/string"
+import * as Common from "testrunner/context"
+import * as Shell from "testrunner/shell"
+import { Context, TestCase } from "testrunner/context"
+import { CommandResult } from "testrunner/shell"
+import { Scratch, makeScratch, removeScratch, writeFile } from "testrunner/scratch"
+
+const CASES = [
+  "members",
+  "members-errors",
+  "version",
+  "bad-files",
+  "add",
+  "parse-problems",
+  "parse-fuzz",
+  "bump-rules",
+  "bad-version",
+  "version-line",
+  "changelog",
+  "command-line",
+  "unwritable",
+  "tag",
+  "status",
+  "status-moves",
+]
+
+const GIT_ENVIRONMENT = [
+  "GIT_AUTHOR_NAME=Test",
+  "GIT_AUTHOR_EMAIL=test@example.com",
+  "GIT_COMMITTER_NAME=Test",
+  "GIT_COMMITTER_EMAIL=test@example.com",
+  "GIT_CONFIG_GLOBAL=/dev/null",
+  "GIT_CONFIG_NOSYSTEM=1",
+]
+
+const FUZZ_PIECES = [
+  "---\n",
+  "---",
+  "\n",
+  "\"",
+  "\"core\"",
+  "\"app\"",
+  ":",
+  " ",
+  "patch",
+  "minor",
+  "major",
+  "x",
+  "\r\n",
+  "\"core\": minor\n",
+  "\"app\": patch\n",
+  "text",
+]
+
+export function collectCases(_context: Context): Array<TestCase> uses io, alloc {
+  let cases: Array<TestCase> = []
+  for (const name of CASES) {
+    Arrays.push(mutable cases, TestCase { suite: "changeset", name, path: "", variant: "" })
+  }
+  return cases
+}
+
+export function runCase(context: Context, testCase: TestCase): Result<bool, string> uses io, alloc {
+  const made = makeScratch()
+  if (made is Err(message)) {
+    return Err(message)
+  }
+  const scratch = made.value
+  let failures: Array<string> = []
+  const name = testCase.name
+  if (name == "members") {
+    checkMembers(context, scratch, mutable failures)
+  } else if (name == "members-errors") {
+    checkMemberErrors(context, scratch, mutable failures)
+  } else if (name == "version") {
+    checkVersion(context, scratch, mutable failures)
+  } else if (name == "bad-files") {
+    checkBadFiles(context, scratch, mutable failures)
+  } else if (name == "add") {
+    checkAdd(context, scratch, mutable failures)
+  } else if (name == "parse-problems") {
+    checkParseProblems(context, scratch, mutable failures)
+  } else if (name == "parse-fuzz") {
+    checkParseFuzz(context, scratch, mutable failures)
+  } else if (name == "bump-rules") {
+    checkBumpRules(context, scratch, mutable failures)
+  } else if (name == "bad-version") {
+    checkBadVersion(context, scratch, mutable failures)
+  } else if (name == "version-line") {
+    checkVersionLine(context, scratch, mutable failures)
+  } else if (name == "changelog") {
+    checkChangelog(context, scratch, mutable failures)
+  } else if (name == "command-line") {
+    checkCommandLine(context, scratch, mutable failures)
+  } else if (name == "unwritable") {
+    checkUnwritable(context, scratch, mutable failures)
+  } else if (name == "tag") {
+    checkTag(context, scratch, mutable failures)
+  } else if (name == "status") {
+    checkStatus(context, scratch, mutable failures)
+  } else if (name == "status-moves") {
+    checkStatusMoves(context, scratch, mutable failures)
+  } else {
+    failures = [`unknown case ${name}`]
+  }
+  removeScratch(scratch)
+  if (Arrays.length(failures) > 0) {
+    return Err(Str.join(failures, "\n"))
+  }
+  return Ok(true)
+}
+
+function check(mutable failures: Array<string>, name: string, condition: bool) uses alloc {
+  if (!condition) {
+    Arrays.push(mutable failures, name)
+  }
+}
+
+function checkText(
+  mutable failures: Array<string>,
+  name: string,
+  actual: string,
+  expected: string,
+) uses alloc {
+  if (actual != expected) {
+    Arrays.push(mutable failures, `${name}\n  expected: ${expected}\n  actual:   ${actual}`)
+  }
+}
+
+function checkHas(
+  mutable failures: Array<string>,
+  name: string,
+  result: CommandResult,
+  fragment: string,
+) uses alloc {
+  if (!Str.contains(result.output, fragment) && !Str.contains(result.errorOutput, fragment)) {
+    Arrays.push(mutable failures, `${name}: no ${fragment}\n${Common.describeRun(result)}`)
+  }
+}
+
+function checkCode(
+  mutable failures: Array<string>,
+  name: string,
+  result: CommandResult,
+  code: int,
+) uses alloc {
+  if (result.code != code) {
+    Arrays.push(
+      mutable failures,
+      `${name}: want exit code ${Int.toString(code)}\n${Common.describeRun(result)}`,
+    )
+  }
+}
+
+function runChangeset(
+  context: Context,
+  directory: string,
+  arguments: Array<string>,
+): CommandResult uses io, alloc {
+  let full = ["changeset"]
+  for (const argument of arguments) {
+    Arrays.push(mutable full, argument)
+  }
+  return Common.runNarracWith(context, directory, GIT_ENVIRONMENT, full)
+}
+
+function runGit(directory: string, arguments: Array<string>): CommandResult uses io, alloc {
+  let full = ["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+  for (const argument of arguments) {
+    Arrays.push(mutable full, argument)
+  }
+  let command = copy(Shell.newCommand("git", full))
+  command.directory = directory
+  command.environment = GIT_ENVIRONMENT
+  return Shell.runCommand(command)
+}
+
+function expectGit(
+  mutable failures: Array<string>,
+  name: string,
+  directory: string,
+  arguments: Array<string>,
+) uses io, alloc {
+  const result = runGit(directory, arguments)
+  check(mutable failures, `git ${name}: ${result.errorOutput}`, result.code == 0)
+}
+
+function readOrEmpty(path: string): string uses io, alloc {
+  const text = Fs.readText(path)
+  if (text is Ok(content)) {
+    return content
+  }
+  return ""
+}
+
+function copyFixture(source: string, destination: string) uses io, alloc {
+  const _result = Shell.runScript("mkdir -p \"$2\" && cp -R \"$1/.\" \"$2\"", [source, destination])
+}
+
+function copyWorkspace(context: Context, scratch: Scratch, name: string): string uses io, alloc {
+  const root = Path.join(scratch.work, name)
+  copyFixture(Path.join(context.testdata, "changeset/workspace"), root)
+  return root
+}
+
+function listLines(result: CommandResult): Array<string> uses alloc {
+  let lines: Array<string> = []
+  const split = Str.split(result.output, "\n")
+  if (split is Some(parts)) {
+    for (const part of parts) {
+      if (part != "") {
+        Arrays.push(mutable lines, part)
+      }
+    }
+  }
+  return lines
+}
+
+function listChangesetFiles(root: string): Array<string> uses io, alloc {
+  const listing = Fs.listDir(Path.join(root, ".changeset"))
+  if (listing is Ok(names)) {
+    return copy(names)
+  }
+  return []
+}
+
+function writePackage(
+  root: string,
+  name: string,
+  version: string,
+  dependencies: Array<string>,
+) uses io, alloc {
+  writeMember(root, name, name, version, dependencies)
+}
+
+function writeMember(
+  root: string,
+  folder: string,
+  name: string,
+  version: string,
+  dependencies: Array<string>,
+) uses io, alloc {
+  let text = `[package]\nname = "${name}"\nversion = "${version}"\n`
+  if (Arrays.length(dependencies) > 0) {
+    text = `${text}\n[dependencies]\n`
+    for (const dependency of dependencies) {
+      text = `${text}${dependency} = { workspace = true }\n`
+    }
+  }
+  const _written = writeFile(Path.join(root, `${folder}/narra.toml`), text)
+}
+
+function writeRoot(root: string, members: Array<string>) uses io, alloc {
+  let quoted: Array<string> = []
+  for (const member of members) {
+    Arrays.push(mutable quoted, `"${member}"`)
+  }
+  const _written = writeFile(
+    Path.join(root, "narra.toml"),
+    `[workspace]\nmembers = [${Str.join(quoted, ", ")}]\n`,
+  )
+}
+
+// A chain: b depends on a, c on b, and d stands alone.
+function writeChain(root: string) uses io, alloc {
+  writeRoot(root, ["a", "b", "c", "d"])
+  writePackage(root, "a", "0.3.1", [])
+  writePackage(root, "b", "0.1.0", ["a"])
+  writePackage(root, "c", "1.0.0", ["b"])
+  writePackage(root, "d", "2.4.5", [])
+}
+
+function writeChangeset(root: string, name: string, text: string) uses io, alloc {
+  const _written = writeFile(Path.join(root, `.changeset/${name}.md`), text)
+}
+
+function checkMembers(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = Path.join(scratch.work, "members")
+  writeRoot(root, ["libs/*", "tools/cli", "!libs/skipped", "plain"])
+  writeMember(root, "libs/alpha", "alpha", "0.1.0", [])
+  writeMember(root, "libs/beta", "beta", "0.2.0", ["alpha"])
+  writeMember(root, "libs/skipped", "skipped", "1.0.0", [])
+  writeMember(root, "tools/cli", "cli", "1.0.0", ["beta"])
+  writePackage(root, "plain", "0.0.1", [])
+  const _unversioned = writeFile(
+    Path.join(root, "libs/unversioned/narra.toml"),
+    "[package]\nname = \"unversioned\"\n",
+  )
+  writeChangeset(root, "one", "---\n\"alpha\": minor\n---\n\nChange alpha.\n")
+  const status = runChangeset(context, root, ["status"])
+  const lines = listLines(status)
+  check(
+    mutable failures,
+    "alpha is released",
+    Arrays.contains(lines, "alpha 0.1.0 -> 0.2.0 (minor)"),
+  )
+  check(
+    mutable failures,
+    "beta follows alpha",
+    Arrays.contains(lines, "beta 0.2.0 -> 0.2.1 (patch)"),
+  )
+  check(mutable failures, "cli follows beta", Arrays.contains(lines, "cli 1.0.0 -> 1.0.1 (patch)"))
+  check(mutable failures, "three releases and the git error", Arrays.length(lines) == 4)
+  const excluded = runChangeset(context, root, ["add", "skipped:patch", "-m", "x"])
+  checkCode(mutable failures, "an excluded member is unknown", excluded, 1)
+  checkHas(
+    mutable failures,
+    "an excluded member is named",
+    excluded,
+    "unknown member in skipped:patch",
+  )
+  const unversioned = runChangeset(context, root, ["add", "unversioned:patch", "-m", "x"])
+  checkCode(mutable failures, "a member with no version is unknown", unversioned, 1)
+  const plain = runChangeset(context, root, ["add", "plain:patch", "-m", "Plain."])
+  checkCode(mutable failures, "a listed member is known", plain, 0)
+}
+
+function checkMemberErrors(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const empty = Path.join(scratch.work, "empty")
+  const _created = Fs.createDirAll(empty)
+  const missing = runChangeset(context, empty, ["status"])
+  checkCode(mutable failures, "no narra.toml", missing, 1)
+  checkHas(mutable failures, "no narra.toml names the file", missing, "narra.toml")
+  const single = Path.join(scratch.work, "single")
+  const _wrote = writeFile(
+    Path.join(single, "narra.toml"),
+    "[package]\nname = \"one\"\nversion = \"0.1.0\"\n",
+  )
+  const notWorkspace = runChangeset(context, single, ["status"])
+  checkCode(mutable failures, "a package is not a workspace", notWorkspace, 1)
+  checkHas(mutable failures, "the missing table is named", notWorkspace, "[workspace]")
+  const gap = Path.join(scratch.work, "gap")
+  writeRoot(gap, ["absent"])
+  const absent = runChangeset(context, gap, ["status"])
+  checkCode(mutable failures, "a member with no manifest", absent, 1)
+  checkHas(mutable failures, "the driver code is reported", absent, "E0481")
+  const bad = Path.join(scratch.work, "badentry")
+  writeRoot(bad, ["../outside"])
+  const outside = runChangeset(context, bad, ["status"])
+  checkCode(mutable failures, "a member entry that climbs", outside, 1)
+  checkHas(mutable failures, "the entry code is reported", outside, "E0480")
+}
+
+function checkVersion(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = copyWorkspace(context, scratch, "version")
+  const expected = Path.join(context.testdata, "changeset/expected")
+  const result = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "version", result, 0)
+  const lines = listLines(result)
+  check(mutable failures, "core line", Arrays.contains(lines, "core 0.3.1 -> 0.4.0 (minor)"))
+  check(mutable failures, "app line", Arrays.contains(lines, "app 1.2.0 -> 1.2.1 (patch)"))
+  check(mutable failures, "docs line", Arrays.contains(lines, "docs 0.1.0 -> 0.1.1 (patch)"))
+  for (const file of [
+    "core/narra.toml",
+    "core/CHANGELOG.md",
+    "app/narra.toml",
+    "app/CHANGELOG.md",
+    "docs/narra.toml",
+    "docs/CHANGELOG.md",
+  ]) {
+    checkText(
+      mutable failures,
+      `golden ${file}`,
+      readOrEmpty(Path.join(root, file)),
+      readOrEmpty(Path.join(expected, file)),
+    )
+  }
+  check(mutable failures, "one.md deleted", !Fs.exists(Path.join(root, ".changeset/one.md")))
+  check(mutable failures, "two.md deleted", !Fs.exists(Path.join(root, ".changeset/two.md")))
+  check(
+    mutable failures,
+    "a member with no version is untouched",
+    !Fs.exists(Path.join(root, "tools/CHANGELOG.md")),
+  )
+  const again = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "second version", again, 0)
+  checkText(
+    mutable failures,
+    "second version has nothing to do",
+    Str.trim(again.output),
+    "no pending changesets",
+  )
+  checkText(
+    mutable failures,
+    "second run keeps the manifest",
+    readOrEmpty(Path.join(root, "core/narra.toml")),
+    readOrEmpty(Path.join(expected, "core/narra.toml")),
+  )
+}
+
+function checkBadFiles(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = copyWorkspace(context, scratch, "bad")
+  writeChangeset(root, "three", "---\n\"core\": patch\n\"ghost\": patch\n---\n\nx\n")
+  const result = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "a bad file fails", result, 1)
+  check(
+    mutable failures,
+    "the problem names file and line",
+    Arrays.contains(listLines(result), "./.changeset/three.md:3: unknown member ghost"),
+  )
+  check(
+    mutable failures,
+    "no changeset is deleted",
+    Fs.exists(Path.join(root, ".changeset/one.md")) &&
+      Fs.exists(Path.join(root, ".changeset/three.md")),
+  )
+  checkText(
+    mutable failures,
+    "the manifest is unchanged",
+    readOrEmpty(Path.join(root, "core/narra.toml")),
+    readOrEmpty(Path.join(context.testdata, "changeset/workspace/core/narra.toml")),
+  )
+  check(
+    mutable failures,
+    "no changelog is written",
+    !Fs.exists(Path.join(root, "core/CHANGELOG.md")),
+  )
+  const status = runChangeset(context, root, ["status"])
+  checkCode(mutable failures, "status reports the problem", status, 1)
+}
+
+function checkAdd(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = copyWorkspace(context, scratch, "add")
+  const before = listChangesetFiles(root)
+  const result = runChangeset(context, root, [
+    "add",
+    "core:minor",
+    "docs:patch",
+    "-m",
+    "Add a flag.",
+  ])
+  checkCode(mutable failures, "add", result, 0)
+  const after = listChangesetFiles(root)
+  check(mutable failures, "one file is added", Arrays.length(after) == Arrays.length(before) + 1)
+  for (const name of after) {
+    if (!Arrays.contains(before, name)) {
+      check(mutable failures, "the name is three words", countWords(name) == 3)
+      checkText(
+        mutable failures,
+        "the added file",
+        readOrEmpty(Path.join(root, `.changeset/${name}`)),
+        "---\n\"core\": minor\n\"docs\": patch\n---\n\nAdd a flag.\n",
+      )
+      checkText(
+        mutable failures,
+        "the path is printed",
+        Str.trim(result.output),
+        `created ./.changeset/${name}`,
+      )
+    }
+  }
+  const long = runChangeset(context, root, ["add", "core:minor", "--message", "Long flag."])
+  checkCode(mutable failures, "--message", long, 0)
+  const unknown = runChangeset(context, root, ["add", "ghost:minor", "-m", "x"])
+  checkCode(mutable failures, "an unknown member", unknown, 1)
+  const level = runChangeset(context, root, ["add", "core:huge", "-m", "x"])
+  checkCode(mutable failures, "an unknown level", level, 1)
+  checkHas(mutable failures, "the level is named", level, "unknown level huge")
+  const twice = runChangeset(context, root, ["add", "core:minor", "core:patch", "-m", "x"])
+  checkCode(mutable failures, "a member named twice", twice, 1)
+  const noSeparator = runChangeset(context, root, ["add", "core", "-m", "x"])
+  checkCode(mutable failures, "no colon", noSeparator, 1)
+  const noMember = runChangeset(context, root, ["add", "-m", "x"])
+  checkCode(mutable failures, "no member", noMember, 1)
+  const silent = runChangeset(context, root, ["add", "core:minor"])
+  checkCode(mutable failures, "no summary", silent, 1)
+  const blank = runChangeset(context, root, ["add", "core:minor", "-m", "  "])
+  checkCode(mutable failures, "a blank summary", blank, 1)
+  check(
+    mutable failures,
+    "rejected adds write nothing",
+    Arrays.length(listChangesetFiles(root)) == Arrays.length(after) + 1,
+  )
+  const versioned = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "the added files apply", versioned, 0)
+}
+
+function countWords(name: string): int uses alloc {
+  const words = Str.split(Str.replace(name, ".md", ""), "-")
+  if (words is Some(parts)) {
+    return Arrays.length(parts)
+  }
+  return 0
+}
+
+// One file for each problem, so one `status` run reports them all.
+function checkParseProblems(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = Path.join(scratch.work, "problems")
+  writeRoot(root, ["core", "app"])
+  writePackage(root, "core", "0.1.0", [])
+  writePackage(root, "app", "0.1.0", [])
+  const texts = [
+    "---\n\"core\": patch\n\"nope\": patch\n---\n\nx\n",
+    "---\n\"core\": huge\n---\n\nx\n",
+    "Just text.\n",
+    "",
+    "---\n\"core\": patch\n\n\"core\": minor\n---\n\nx\n",
+    "---\n\"core\": patch\n",
+    "---\n\"core\": patch\n---\n\n",
+    "---\n---\n\nx\n",
+    "---\ncore: patch\n---\n\nx\n",
+    "---\n\"core: patch\n---\n\nx\n",
+  ]
+  const wanted = [
+    "p00.md:3: unknown member nope",
+    "p01.md:2: unknown level huge",
+    "p02.md:1: the file must start with a --- line",
+    "p03.md:1: the file must start with a --- line",
+    "p04.md:4: member core is named twice",
+    "p05.md:3: the frontmatter has no closing --- line",
+    "p06.md:3: the summary is empty",
+    "p07.md:2: the frontmatter names no member",
+    "p08.md:2: expected \"member\": level",
+    "p09.md:2: the member name has no closing quote",
+  ]
+  for (const #[position, text] of Arrays.entries(texts)) {
+    writeChangeset(root, `p0${Int.toString(position)}`, text)
+  }
+  const result = runChangeset(context, root, ["status"])
+  checkCode(mutable failures, "problems fail", result, 1)
+  const lines = listLines(result)
+  for (const line of wanted) {
+    check(
+      mutable failures,
+      `problem ${line}\n${Common.describeRun(result)}`,
+      hasLineStartingWith(lines, `./.changeset/${line}`),
+    )
+  }
+  // The valid forms: spaces around the colon and a summary of two lines
+  const valid = Path.join(scratch.work, "valid")
+  writeRoot(valid, ["core", "app"])
+  writePackage(valid, "core", "0.1.0", [])
+  writePackage(valid, "app", "0.1.0", [])
+  writeChangeset(
+    valid,
+    "v",
+    "---\n\"core\": minor\n  \"app\" : patch\n---\n\nAdd a thing.\nMore.\n",
+  )
+  const applied = runChangeset(context, valid, ["version"])
+  checkCode(mutable failures, "a valid file applies", applied, 0)
+  checkText(
+    mutable failures,
+    "the summary keeps its lines",
+    readOrEmpty(Path.join(valid, "core/CHANGELOG.md")),
+    "# core\n\n## 0.2.0\n\n### Minor changes\n\n- Add a thing.\n  More.\n",
+  )
+  checkText(
+    mutable failures,
+    "the second entry applies",
+    readOrEmpty(Path.join(valid, "app/CHANGELOG.md")),
+    "# app\n\n## 0.1.1\n\n### Patch changes\n\n- Add a thing.\n  More.\n",
+  )
+}
+
+function hasLineStartingWith(lines: Array<string>, prefix: string): bool {
+  for (const line of lines) {
+    if (Str.startsWith(line, prefix)) {
+      return true
+    }
+  }
+  return false
+}
+
+function pickNumber(mutable random: Random.Random, limit: int): int {
+  return Options.withDefault(Random.nextInt(mutable random, 0, limit), 0)
+}
+
+// Random text and damaged valid files must give a problem with a line from 1, or parse, and never
+// crash the command.
+function checkParseFuzz(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = Path.join(scratch.work, "fuzz")
+  writeRoot(root, ["core", "app"])
+  writePackage(root, "core", "0.1.0", [])
+  writePackage(root, "app", "0.1.0", [])
+  let random = Random.seeded(20261126)
+  let total = 0
+  for (const _round of Ranges.upTo(1500)) {
+    let text = ""
+    const count = pickNumber(mutable random, 14)
+    for (const _piece of Ranges.upTo(count)) {
+      text = `${text}${FUZZ_PIECES[pickNumber(mutable random, Arrays.length(FUZZ_PIECES))]}`
+    }
+    writeChangeset(root, `f${Int.toString(total)}`, text)
+    total += 1
+  }
+  const valid = "---\n\"core\": minor\n\"app\": patch\n---\n\nAdd a thing.\n"
+  for (const _round of Ranges.upTo(1000)) {
+    const start = pickNumber(mutable random, Str.length(valid))
+    const length = pickNumber(mutable random, 6)
+    const head = Options.withDefault(Str.slice(valid, 0, start), "")
+    const tail = Options.withDefault(Str.slice(valid, start + length, Str.length(valid)), "")
+    writeChangeset(root, `f${Int.toString(total)}`, `${head}${tail}`)
+    total += 1
+  }
+  const result = runChangeset(context, root, ["status"])
+  check(mutable failures, "the command ends with 0 or 1", result.code == 0 || result.code == 1)
+  let problems = 0
+  let wrongLines = 0
+  for (const line of listLines(result)) {
+    if (Str.startsWith(line, "./.changeset/f")) {
+      problems += 1
+      let parts: Array<string> = []
+      const split = Str.split(line, ":")
+      if (split is Some(found)) {
+        parts = copy(found)
+      }
+      let lineNumber = 0
+      if (Arrays.length(parts) > 2) {
+        const parsedNumber = Int.parse(parts[1], 10)
+        if (parsedNumber is Ok(number)) {
+          lineNumber = number
+        }
+      }
+      if (lineNumber < 1) {
+        wrongLines += 1
+      }
+    }
+  }
+  check(mutable failures, "most files have a problem", problems > total / 4)
+  check(mutable failures, "every problem has a line from 1", wrongLines == 0)
+}
+
+// The lines `status` prints for the changesets given, in a chain workspace.
+function listPlan(
+  context: Context,
+  scratch: Scratch,
+  name: string,
+  changesets: Array<string>,
+): CommandResult uses io, alloc {
+  const root = Path.join(scratch.work, name)
+  writeChain(root)
+  for (const #[position, text] of Arrays.entries(changesets)) {
+    writeChangeset(root, `c${Int.toString(position)}`, text)
+  }
+  return runChangeset(context, root, ["status"])
+}
+
+function checkBumpRules(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const minor = listLines(listPlan(context, scratch, "minor", ["---\n\"a\": minor\n---\n\nx\n"]))
+  check(mutable failures, "0.x minor", Arrays.contains(minor, "a 0.3.1 -> 0.4.0 (minor)"))
+  check(
+    mutable failures,
+    "a dependent gets a patch",
+    Arrays.contains(minor, "b 0.1.0 -> 0.1.1 (patch)"),
+  )
+  check(
+    mutable failures,
+    "the chain gets a patch",
+    Arrays.contains(minor, "c 1.0.0 -> 1.0.1 (patch)"),
+  )
+  let unrelated = false
+  for (const line of minor) {
+    if (Str.startsWith(line, "d ")) {
+      unrelated = true
+    }
+  }
+  check(mutable failures, "an unrelated member is left alone", !unrelated)
+  const patch = listLines(listPlan(context, scratch, "patch", ["---\n\"a\": patch\n---\n\nx\n"]))
+  check(mutable failures, "0.x patch", Arrays.contains(patch, "a 0.3.1 -> 0.3.2 (patch)"))
+  const major = listLines(
+    listPlan(context, scratch, "major", ["---\n\"a\": major\n\"d\": major\n---\n\nx\n"]),
+  )
+  check(mutable failures, "0.x major", Arrays.contains(major, "a 0.3.1 -> 1.0.0 (major)"))
+  check(mutable failures, "1.x major", Arrays.contains(major, "d 2.4.5 -> 3.0.0 (major)"))
+  const highest = listLines(
+    listPlan(context, scratch, "highest", [
+      "---\n\"a\": patch\n---\n\nx\n",
+      "---\n\"a\": minor\n---\n\ny\n",
+    ]),
+  )
+  check(
+    mutable failures,
+    "the highest level wins",
+    Arrays.contains(highest, "a 0.3.1 -> 0.4.0 (minor)"),
+  )
+  const own = listLines(
+    listPlan(context, scratch, "own", [
+      "---\n\"a\": patch\n---\n\nx\n",
+      "---\n\"b\": minor\n---\n\ny\n",
+    ]),
+  )
+  check(
+    mutable failures,
+    "an own level beats the dependency bump",
+    Arrays.contains(own, "b 0.1.0 -> 0.2.0 (minor)"),
+  )
+  check(mutable failures, "the chain follows", Arrays.contains(own, "c 1.0.0 -> 1.0.1 (patch)"))
+  const minorOne = listLines(listPlan(context, scratch, "one", ["---\n\"d\": minor\n---\n\nx\n"]))
+  check(mutable failures, "1.x minor", Arrays.contains(minorOne, "d 2.4.5 -> 2.5.0 (minor)"))
+}
+
+function checkBadVersion(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = Path.join(scratch.work, "badversion")
+  writeRoot(root, ["e"])
+  writePackage(root, "e", "1.0", [])
+  writeChangeset(root, "one", "---\n\"e\": patch\n---\n\nx\n")
+  const result = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "a bad version fails", result, 1)
+  checkHas(mutable failures, "the version is named", result, "is not MAJOR.MINOR.PATCH")
+  checkText(
+    mutable failures,
+    "nothing is written",
+    readOrEmpty(Path.join(root, "e/narra.toml")),
+    "[package]\nname = \"e\"\nversion = \"1.0\"\n",
+  )
+}
+
+function checkVersionLine(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = Path.join(scratch.work, "line")
+  writeRoot(root, ["m1", "m2", "m3", "m4"])
+  const _first = writeFile(
+    Path.join(root, "m1/narra.toml"),
+    "# note\n[package]\nname = \"m1\"\nversion = \"0.1.0\" # keep\n\n[fmt]\nversion = \"7.7.7\"\n",
+  )
+  const _second = writeFile(
+    Path.join(root, "m2/narra.toml"),
+    "[package]\nname = \"m2\"\nversion = '0.1.0'\n",
+  )
+  const _third = writeFile(
+    Path.join(root, "m3/narra.toml"),
+    "[package]\nname = \"m3\"\nversion = '0.1.0' # \"old\"\n",
+  )
+  const _fourth = writeFile(
+    Path.join(root, "m4/narra.toml"),
+    "[package]\r\nname = \"m4\"\r\nversion=\"0.1.0\" # 'old'\r\n",
+  )
+  writeChangeset(
+    root,
+    "one",
+    "---\n\"m1\": minor\n\"m2\": minor\n\"m3\": minor\n\"m4\": minor\n---\n\nx\n",
+  )
+  const result = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "version", result, 0)
+  checkText(
+    mutable failures,
+    "only the version line changes",
+    readOrEmpty(Path.join(root, "m1/narra.toml")),
+    "# note\n[package]\nname = \"m1\"\nversion = \"0.2.0\" # keep\n\n[fmt]\nversion = \"7.7.7\"\n",
+  )
+  checkText(
+    mutable failures,
+    "single quotes",
+    readOrEmpty(Path.join(root, "m2/narra.toml")),
+    "[package]\nname = \"m2\"\nversion = '0.2.0'\n",
+  )
+  checkText(
+    mutable failures,
+    "single quotes with a quoted comment",
+    readOrEmpty(Path.join(root, "m3/narra.toml")),
+    "[package]\nname = \"m3\"\nversion = '0.2.0' # \"old\"\n",
+  )
+  checkText(
+    mutable failures,
+    "double quotes, a quoted comment and CRLF",
+    readOrEmpty(Path.join(root, "m4/narra.toml")),
+    "[package]\r\nname = \"m4\"\r\nversion=\"0.2.0\" # 'old'\r\n",
+  )
+}
+
+function checkChangelog(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = Path.join(scratch.work, "changelog")
+  writeRoot(root, ["core", "plain", "titled"])
+  writePackage(root, "core", "0.1.0", [])
+  writePackage(root, "plain", "0.1.0", [])
+  writePackage(root, "titled", "0.1.0", [])
+  const _plain = writeFile(Path.join(root, "plain/CHANGELOG.md"), "## 0.1.0\n")
+  const _titled = writeFile(
+    Path.join(root, "titled/CHANGELOG.md"),
+    "# titled\n\n## 0.1.0\n\n- old\n",
+  )
+  writeChangeset(
+    root,
+    "one",
+    "---\r\n\"core\": minor\r\n---\r\n\r\nFirst.\r\n\r\nThird.\r\nFourth.\r\n",
+  )
+  writeChangeset(root, "two", "---\n\"plain\": minor\n\"titled\": major\n---\n\nNew.\n")
+  const result = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "version", result, 0)
+  checkText(
+    mutable failures,
+    "a multi-line summary with CRLF, in a new changelog",
+    readOrEmpty(Path.join(root, "core/CHANGELOG.md")),
+    "# core\n\n## 0.2.0\n\n### Minor changes\n\n- First.\n\n  Third.\n  Fourth.\n",
+  )
+  checkText(
+    mutable failures,
+    "a changelog with no title",
+    readOrEmpty(Path.join(root, "plain/CHANGELOG.md")),
+    "## 0.2.0\n\n### Minor changes\n\n- New.\n\n## 0.1.0\n",
+  )
+  checkText(
+    mutable failures,
+    "a section goes below the title",
+    readOrEmpty(Path.join(root, "titled/CHANGELOG.md")),
+    "# titled\n\n## 1.0.0\n\n### Major changes\n\n- New.\n\n## 0.1.0\n\n- old\n",
+  )
+}
+
+function checkCommandLine(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = copyWorkspace(context, scratch, "cli")
+  const help = runChangeset(context, root, ["--help"])
+  checkCode(mutable failures, "--help", help, 0)
+  checkHas(mutable failures, "--help lists add", help, "add ")
+  checkHas(mutable failures, "--help lists tag", help, "tag ")
+  for (const command of ["add", "status", "version", "tag"]) {
+    const commandHelp = runChangeset(context, root, [command, "--help"])
+    checkCode(mutable failures, `${command} --help`, commandHelp, 0)
+    checkHas(
+      mutable failures,
+      `${command} --help prints its usage`,
+      commandHelp,
+      `narrac changeset ${command}`,
+    )
+  }
+  const statusHelp = runChangeset(context, root, ["status", "--help"])
+  checkHas(mutable failures, "status takes --since", statusHelp, "--since")
+  const bare = runChangeset(context, root, [])
+  checkCode(mutable failures, "no command", bare, 2)
+  checkHas(mutable failures, "no command prints the usage", bare, "Usage: narrac changeset")
+  const unknown = runChangeset(context, root, ["ship"])
+  checkCode(mutable failures, "an unknown command", unknown, 2)
+  const flag = runChangeset(context, root, ["version", "--force"])
+  checkCode(mutable failures, "an unknown flag", flag, 2)
+  const repeated = runChangeset(context, root, ["add", "core:minor", "-m", "a", "-m", "b"])
+  checkCode(mutable failures, "a repeated -m", repeated, 2)
+  const noValue = runChangeset(context, root, ["add", "core:minor", "-m"])
+  checkCode(mutable failures, "-m needs a value", noValue, 2)
+  check(
+    mutable failures,
+    "bad arguments write no file",
+    Arrays.length(listChangesetFiles(root)) == 2,
+  )
+}
+
+function checkUnwritable(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = copyWorkspace(context, scratch, "locked")
+  const _locked = Shell.runScript("chmod a-w \"$1\"", [Path.join(root, "app")])
+  const probe = Fs.writeText(Path.join(root, "app/probe"), "x")
+  if (probe is Ok(_)) {
+    // A user that ignores permissions (root) cannot run this check
+    const _removed = Fs.removeFile(Path.join(root, "app/probe"))
+  } else {
+    const result = runChangeset(context, root, ["version"])
+    checkCode(mutable failures, "an unwritable member fails", result, 1)
+    checkText(
+      mutable failures,
+      "the first member keeps its version",
+      readOrEmpty(Path.join(root, "core/narra.toml")),
+      readOrEmpty(Path.join(context.testdata, "changeset/workspace/core/narra.toml")),
+    )
+    check(
+      mutable failures,
+      "no changelog is written",
+      !Fs.exists(Path.join(root, "core/CHANGELOG.md")),
+    )
+    check(
+      mutable failures,
+      "no temporary file is left",
+      !Fs.exists(Path.join(root, "core/narra.toml.changeset-tmp")),
+    )
+    check(
+      mutable failures,
+      "the changesets stay",
+      Fs.exists(Path.join(root, ".changeset/one.md")) &&
+        Fs.exists(Path.join(root, ".changeset/two.md")),
+    )
+  }
+  const _unlocked = Shell.runScript("chmod u+w \"$1\"", [Path.join(root, "app")])
+}
+
+function createRepository(
+  context: Context,
+  scratch: Scratch,
+  name: string,
+  mutable failures: Array<string>,
+): string uses io, alloc {
+  const root = copyWorkspace(context, scratch, name)
+  expectGit(mutable failures, "init", root, ["init", "-b", "main"])
+  expectGit(mutable failures, "add", root, ["add", "."])
+  expectGit(mutable failures, "commit", root, ["commit", "-m", "start"])
+  return root
+}
+
+function checkTag(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = createRepository(context, scratch, "tag", mutable failures)
+  const first = runChangeset(context, root, ["tag"])
+  checkCode(mutable failures, "tag", first, 0)
+  const lines = listLines(first)
+  check(mutable failures, "three tags are created", Arrays.length(lines) == 3)
+  check(mutable failures, "core is printed", Arrays.contains(lines, "created tag core/v0.3.1"))
+  const listed = runGit(root, ["tag", "--list"])
+  const tags = listLines(listed)
+  check(mutable failures, "exactly three tags", Arrays.length(tags) == 3)
+  check(mutable failures, "core tag", Arrays.contains(tags, "core/v0.3.1"))
+  check(mutable failures, "app tag", Arrays.contains(tags, "app/v1.2.0"))
+  check(mutable failures, "docs tag", Arrays.contains(tags, "docs/v0.1.0"))
+  const second = runChangeset(context, root, ["tag"])
+  checkCode(mutable failures, "second tag", second, 0)
+  checkText(
+    mutable failures,
+    "the second run creates none",
+    Str.trim(second.output),
+    "no tags to create",
+  )
+  // Version in the repository, then tag again: only the new versions are tagged
+  const versioned = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "version in the repository", versioned, 0)
+  const third = runChangeset(context, root, ["tag"])
+  check(mutable failures, "three new tags", Arrays.length(listLines(third)) == 3)
+  check(
+    mutable failures,
+    "the new core tag",
+    Arrays.contains(listLines(third), "created tag core/v0.4.0"),
+  )
+  const fourth = runChangeset(context, root, ["tag"])
+  checkText(
+    mutable failures,
+    "nothing is left to tag",
+    Str.trim(fourth.output),
+    "no tags to create",
+  )
+  const outside = Path.join(scratch.work, "norepo")
+  copyFixture(Path.join(context.testdata, "changeset/workspace"), outside)
+  const noRepository = runChangeset(context, outside, ["tag"])
+  checkCode(mutable failures, "tag outside a repository", noRepository, 1)
+}
+
+function checkStatus(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = createRepository(context, scratch, "status", mutable failures)
+  const quiet = runChangeset(context, root, ["status"])
+  checkCode(mutable failures, "pending files and no change", quiet, 0)
+  check(
+    mutable failures,
+    "a release is listed",
+    Arrays.contains(listLines(quiet), "core 0.3.1 -> 0.4.0 (minor)"),
+  )
+  check(
+    mutable failures,
+    "the dependent is listed",
+    Arrays.contains(listLines(quiet), "app 1.2.0 -> 1.2.1 (patch)"),
+  )
+  expectGit(mutable failures, "branch", root, ["checkout", "-b", "feature"])
+  const _changed = writeFile(Path.join(root, "app/main.nra"), "// changed\n")
+  const missing = runChangeset(context, root, ["status"])
+  checkCode(mutable failures, "an untracked change without a changeset", missing, 1)
+  check(
+    mutable failures,
+    "the member is named",
+    Arrays.contains(listLines(missing), "missing changeset: app changed since main"),
+  )
+  expectGit(mutable failures, "add the change", root, ["add", "."])
+  expectGit(mutable failures, "commit the change", root, ["commit", "-m", "change app"])
+  const committed = runChangeset(context, root, ["status"])
+  checkCode(mutable failures, "a committed change without a changeset", committed, 1)
+  const sinceBranch = runChangeset(context, root, ["status", "--since", "feature"])
+  checkCode(mutable failures, "no change since the branch itself", sinceBranch, 0)
+  const added = runChangeset(context, root, ["add", "app:patch", "-m", "Change the app."])
+  checkCode(mutable failures, "add for app", added, 0)
+  const covered = runChangeset(context, root, ["status"])
+  checkCode(mutable failures, "a changeset covers the change", covered, 0)
+  const unknownRef = runChangeset(context, root, ["status", "--since", "nowhere"])
+  checkCode(mutable failures, "an unknown ref", unknownRef, 1)
+  checkHas(mutable failures, "the ref is named", unknownRef, "cannot compare with nowhere")
+  // A CHANGELOG.md alone is not a change
+  const _log = writeFile(Path.join(root, "core/CHANGELOG.md"), "# core\n")
+  const logOnly = runChangeset(context, root, ["status"])
+  checkCode(mutable failures, "a changelog is not a change", logOnly, 0)
+}
+
+function checkStatusMoves(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = createRepository(context, scratch, "moves", mutable failures)
+  // A source file of app on main, which the branch then moves out of the member, and a member
+  // whose folder name is not ASCII
+  const _source = writeFile(Path.join(root, "app/main.nra"), "// main\n")
+  const _manifest = writeFile(
+    Path.join(root, "café/narra.toml"),
+    "[package]\nname = \"cafe\"\nversion = \"0.1.0\"\n",
+  )
+  const _members = writeFile(
+    Path.join(root, "narra.toml"),
+    "[workspace]\nmembers = [\"core\", \"app\", \"docs\", \"tools\", \"café\"]\n",
+  )
+  expectGit(mutable failures, "add the source", root, ["add", "."])
+  expectGit(mutable failures, "commit the source", root, ["commit", "-m", "source"])
+  expectGit(mutable failures, "branch", root, ["checkout", "-b", "feature"])
+  expectGit(mutable failures, "move", root, ["mv", "app/main.nra", "tools/main.nra"])
+  expectGit(mutable failures, "commit the move", root, ["commit", "-m", "move"])
+  const _accent = writeFile(Path.join(root, "café/lib.nra"), "// accent\n")
+  const moved = runChangeset(context, root, ["status"])
+  checkCode(mutable failures, "a move and an accented path", moved, 1)
+  const lines = listLines(moved)
+  check(
+    mutable failures,
+    "a moved file counts for its old member",
+    Arrays.contains(lines, "missing changeset: app changed since main"),
+  )
+  check(
+    mutable failures,
+    "an accented path comes back as written",
+    Arrays.contains(lines, "missing changeset: cafe changed since main"),
+  )
+  const dash = runChangeset(context, root, ["status", "--since=-x"])
+  checkCode(mutable failures, "a ref with a leading dash", dash, 1)
+  checkHas(mutable failures, "the dash is named", dash, "dash")
+}

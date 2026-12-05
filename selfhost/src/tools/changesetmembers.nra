@@ -1,0 +1,161 @@
+// The releasable members of a workspace and the edit of a version line. The members and their
+// dependencies come from the driver (workspace.nra, manifest.nra).
+
+import * as Arrays from "std/array"
+import * as Str from "std/string"
+import * as Workspace from "narrac/driver/workspace"
+import { LoadError } from "narrac/driver/manifest"
+
+// A workspace member that has a version. `folder` is relative to the workspace root and
+// `dependencies` lists the members it depends on through `{ workspace = true }`.
+export struct Member {
+  name: string
+  folder: string
+  version: string
+  dependencies: Array<string>
+}
+
+function formatLoadError(error: LoadError): string uses alloc {
+  let text = error.message
+  if (error.file != "") {
+    text = `${error.file}: ${text}`
+  }
+  if (error.code != "") {
+    text = `${text} (${error.code})`
+  }
+  return text
+}
+
+function findFolder(root: string, directory: string): string uses alloc {
+  if (root == ".") {
+    return directory
+  }
+  return Str.sliceFrom(directory, Str.length(root) + 1)
+}
+
+// A member with no `version` in its `[package]` table (such as the compiler itself) has nothing
+// to release and is left out.
+export function loadMembers(root: string): Result<Array<Member>, string> uses io, alloc {
+  const manifest = Workspace.readManifestAt(root)
+  if (manifest is Err(error)) {
+    return Err(formatLoadError(error))
+  }
+  const workspace = Workspace.findWorkspaceRoot(root)
+  if (workspace is None) {
+    return Err(`${root}/narra.toml has no [workspace] table`)
+  }
+  const listed = Workspace.listMembers(workspace.value)
+  if (listed is Err(errors)) {
+    return Err(formatLoadError(errors[0]))
+  }
+  let members: Array<Member> = []
+  for (const listedMember of listed.value) {
+    // The root package, when there is one, is not a member to release
+    if (listedMember.directory == workspace.value.root) {
+      continue
+    }
+    const memberManifest = Workspace.readManifestAt(listedMember.directory)
+    if (memberManifest is Err(error)) {
+      return Err(formatLoadError(error))
+    }
+    if (memberManifest.value.name == "" || memberManifest.value.version == "") {
+      continue
+    }
+    let dependencies: Array<string> = []
+    for (const dependency of memberManifest.value.dependencies) {
+      if (dependency.workspace) {
+        Arrays.push(mutable dependencies, dependency.name)
+      }
+    }
+    Arrays.push(mutable members, Member {
+      name: memberManifest.value.name,
+      folder: findFolder(workspace.value.root, listedMember.directory),
+      version: memberManifest.value.version,
+      dependencies,
+    })
+  }
+  return Ok(members)
+}
+
+// Gives `manifest` the new version on the `version` line of its `[package]` table. Every other
+// byte stays. Returns None when the table has no `version = "..."` line.
+export function replaceVersion(manifest: string, version: string): Option<string> uses alloc {
+  const split = Str.split(manifest, "\n")
+  if (split is None) {
+    return None
+  }
+  let lines = copy(split.value)
+  let inPackage = false
+  let index = 0
+  while (index < Arrays.length(lines)) {
+    const line = lines[index]
+    const trimmed = Str.trim(line)
+    if (Str.startsWith(trimmed, "[")) {
+      inPackage = Str.startsWith(trimmed, "[package]")
+    } else if (inPackage && isVersionLine(trimmed)) {
+      // The value is quoted with " or ', and the comment after it may hold quotes too
+      const opening = findOpeningQuote(line)
+      if (opening is None) {
+        return None
+      }
+      const closing = findClosingQuote(line, opening.value)
+      if (closing is None) {
+        return None
+      }
+      const head = Str.slice(line, 0, opening.value + 1)
+      if (head is None) {
+        return None
+      }
+      lines[index] = `${head.value}${version}${Str.sliceFrom(line, closing.value)}`
+      return Some(Str.join(lines, "\n"))
+    }
+    index += 1
+  }
+  return None
+}
+
+function findOpeningQuote(line: string): Option<int> uses alloc {
+  const equals = Str.indexOf(line, "=")
+  if (equals is None) {
+    return None
+  }
+  let position = equals.value + 1
+  while (position < Str.length(line)) {
+    const byte = Str.byteAt(line, position)
+    if (byte == 34 || byte == 39) {
+      return Some(position)
+    }
+    // Only spaces and tabs may sit between the equals sign and the quote
+    if (byte != 32 && byte != 9) {
+      return None
+    }
+    position += 1
+  }
+  return None
+}
+
+function findClosingQuote(line: string, opening: int): Option<int> {
+  const quote = Str.byteAt(line, opening)
+  let position = opening + 1
+  while (position < Str.length(line)) {
+    const byte = Str.byteAt(line, position)
+    // A backslash escapes the next byte in a basic string, not in a literal one
+    if (quote == 34 && byte == 92) {
+      position += 2
+      continue
+    }
+    if (byte == quote) {
+      return Some(position)
+    }
+    position += 1
+  }
+  return None
+}
+
+function isVersionLine(trimmed: string): bool uses alloc {
+  if (!Str.startsWith(trimmed, "version")) {
+    return false
+  }
+  const rest = Str.trim(Str.sliceFrom(trimmed, 7))
+  return Str.startsWith(rest, "=")
+}

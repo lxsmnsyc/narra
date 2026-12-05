@@ -108,6 +108,7 @@ import {
   noteNode,
   buildTrivia,
   getPosKey,
+  FOR_AWAIT_PAREN_LETTER,
   getIdKey,
   getDeclPos,
   getStmtPos,
@@ -2764,7 +2765,7 @@ function parseReferenceFor(
   if (indexName != "") {
     expect(mutable parser, SYMBOL_RIGHT_BRACKET)
   }
-  expectForHeadToken(mutable parser, SYMBOL_KEYWORD_OF, "o", awaitPos)
+  expect(mutable parser, SYMBOL_KEYWORD_OF)
   const iterable = parseExpr(mutable parser)
   expect(mutable parser, SYMBOL_RIGHT_PAREN)
   const body = parseBlock(mutable parser)
@@ -2792,18 +2793,13 @@ function parseReferenceFor(
   )
 }
 
-function expectForHeadToken(
-  mutable parser: Parser,
-  symbol: int,
-  letter: string,
-  awaitPos: Option<Pos>,
-) uses alloc {
-  // In `for await`, the `(` and `of` get trivia nodes of their own, keyed by the `await`, so a
-  // comment next to them stays there.
-  const tokenIndex = parser.index
-  expect(mutable parser, symbol)
+function expectForAwaitParen(mutable parser: Parser, awaitPos: Option<Pos>) uses alloc {
+  // In `for await`, the `(` gets a trivia node of its own, keyed by the `await`, so a comment next
+  // to it stays there and the `await` is not the node that precedes the comments of the head.
+  const parenIndex = parser.index
+  expect(mutable parser, SYMBOL_LEFT_PAREN)
   if (awaitPos is Some(written)) {
-    noteKey(mutable parser, getPosKey(letter, written), tokenIndex)
+    noteKey(mutable parser, getPosKey(FOR_AWAIT_PAREN_LETTER, written), parenIndex)
   }
 }
 
@@ -3092,7 +3088,7 @@ function parseStmtBody(mutable parser: Parser): Stmt {
   if (isAt(parser, SYMBOL_KEYWORD_FOR)) {
     advance(mutable parser)
     const awaitPos = parseForAwait(mutable parser)
-    expectForHeadToken(mutable parser, SYMBOL_LEFT_PAREN, "p", awaitPos)
+    expectForAwaitParen(mutable parser, awaitPos)
     if (isAt(parser, SYMBOL_KEYWORD_MUTABLE) || isMarkedEntries(parser)) {
       return parseReferenceFor(mutable parser, pos, awaitPos)
     }
@@ -3140,7 +3136,7 @@ function parseStmtBody(mutable parser: Parser): Stmt {
       failHere(mutable parser, "E0031", "use `of`; `for ... in` is not part of the language")
       return Stmt.BreakStmt(pos, "")
     }
-    expectForHeadToken(mutable parser, SYMBOL_KEYWORD_OF, "o", awaitPos)
+    expect(mutable parser, SYMBOL_KEYWORD_OF)
     const iterable = parseExpr(mutable parser)
     expect(mutable parser, SYMBOL_RIGHT_PAREN)
     let body = parseBlock(mutable parser)
@@ -3417,6 +3413,10 @@ function parseBinary(mutable parser: Parser, level: int): Expr {
       return left
     }
     advance(mutable parser)
+    if (parser.collector.enabled) {
+      const operatorEnd = getPosKey("o", getEndPos(parser))
+      Sets.add(mutable parser.collector.operatorEnds, operatorEnd)
+    }
     const right = parseBinary(mutable parser, level + 1)
     left = Expr.BinaryExpr(newId(mutable parser), getPos(token), token.text, left, right)
     noteExpr(mutable parser, startIndex, left)

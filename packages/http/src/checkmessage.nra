@@ -173,11 +173,15 @@ function checkRefusals(report: Report) uses io, alloc {
 }
 
 function classifyRequest(headerLines: string, limit: int): string uses alloc {
-  const parsed = Message.parseRequestHead(`POST / HTTP/1.1\r\nHost: h${headerLines}`)
+  return classifyVersioned("HTTP/1.1", headerLines, limit)
+}
+
+function classifyVersioned(version: string, headerLines: string, limit: int): string uses alloc {
+  const parsed = Message.parseRequestHead(`POST / ${version}\r\nHost: h${headerLines}`)
   if (parsed is Err(_)) {
     return "bad head"
   }
-  const framing = Message.requestFraming(parsed.value.headers, limit)
+  const framing = Message.requestFraming(parsed.value.version, parsed.value.headers, limit)
   if (framing is Err(rejection)) {
     return Int.toString(Message.chooseStatus(rejection))
   }
@@ -222,6 +226,18 @@ function checkRequestFraming(report: Report) uses io, alloc {
     "request framing: chunked in capitals",
     classifyRequest("\r\nTransfer-Encoding: Chunked", 100),
     "chunked",
+  )
+  expectText(
+    report,
+    "request framing: chunked on HTTP/1.0 is 400",
+    classifyVersioned("HTTP/1.0", "\r\nTransfer-Encoding: chunked", 100),
+    "400",
+  )
+  expectText(
+    report,
+    "request framing: a length on HTTP/1.0 is kept",
+    classifyVersioned("HTTP/1.0", "\r\nContent-Length: 5", 100),
+    "length 5",
   )
   expectText(
     report,
@@ -492,7 +508,7 @@ function checkFuzz(report: Report) uses io, alloc {
     const request = Message.parseRequestHead(text)
     if (request is Ok(head)) {
       accepted += 1
-      const framing = Message.requestFraming(head.headers, 1000)
+      const framing = Message.requestFraming(head.version, head.headers, 1000)
       if (framing is Err(_)) {
         refused += 1
       }

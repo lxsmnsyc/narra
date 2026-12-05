@@ -370,8 +370,11 @@ export function requestFraming(
 }
 
 /// How the body of a response is framed, given the method of the request it answers. A response
-/// with no length and no chunking runs until the server closes the connection.
+/// with no length and no chunking runs until the server closes the connection. A response of
+/// HTTP/1.0 (version 0) with Transfer-Encoding, or with both Transfer-Encoding and Content-Length,
+/// is refused: RFC 9112 sections 6.1 and 6.3 make that framing faulty.
 export function responseFraming(
+  version: int,
   method: Method,
   status: int,
   headers: Headers,
@@ -381,6 +384,12 @@ export function responseFraming(
   }
   const encodings = listTokens(headers, "Transfer-Encoding")
   if (Arrays.length(encodings) > 0) {
+    if (version == 0) {
+      return Err(Rejection.BadRequest("Transfer-Encoding in an HTTP/1.0 response"))
+    }
+    if (readContentLength(headers) is Ok(Some(_))) {
+      return Err(Rejection.BadRequest("both Transfer-Encoding and Content-Length"))
+    }
     if (encodings[Arrays.length(encodings) - 1] == "chunked") {
       return Ok(Framing.Chunked)
     }

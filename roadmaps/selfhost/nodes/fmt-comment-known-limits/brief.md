@@ -1,7 +1,7 @@
 ---
 id: fmt-comment-known-limits
 title: "fmt keeps the last 7 comment positions in place on a second run"
-status: todo
+status: done
 priority: should
 type: fix
 story: 
@@ -18,7 +18,7 @@ spike: false
 hypothesis:
 verify: sh scripts/fmt-comments-exhaustive.sh
 exclusive: []
-fulfilled_by:
+fulfilled_by: PR #176
 gate: false
 added: 2026-12-05
 spent:
@@ -26,6 +26,9 @@ owns:
   - roadmaps/selfhost/nodes/fmt-comment-known-limits/**
   - selfhost/src/tools/fmt*.nra
   - testdata/fmt/comment_known_limits*
+  - testdata/fmt/comment_for_await_head*
+  - testdata/fmt/comment_is_pattern*
+  - testdata/fmt/comment_operator_shapes*
 shared: [selfhost/src/syntax/trivia.nra, selfhost/src/syntax/parser.nra, scripts/fmt-comments-exhaustive.sh]
 reserves: []
 provides: []

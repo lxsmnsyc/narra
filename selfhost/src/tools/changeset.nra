@@ -1,25 +1,30 @@
-// changesets/commands: the four commands of the tool. Each takes the workspace root and gives the
-// exit code and the lines to print, so a test can run it without a terminal.
+// narrac changeset: releases for the members of a workspace. A contributor adds a changeset file
+// under .changeset/ that names members and a bump level; `version` turns the pending files into
+// new versions and changelogs; `tag` makes the git tags. Each command takes the workspace root
+// and gives the exit code and the lines to print.
 
+import * as Args from "std/args"
 import * as Arrays from "std/array"
 import * as Fs from "std/fs"
 import * as Options from "std/option"
 import * as Random from "std/random"
+import * as Ranges from "std/range"
 import * as Str from "std/string"
+import { ArgsError, Command, Flag, Parsed, Rest } from "std/args"
 import {
   Changeset,
   Entry,
   Problem,
   formatProblem,
-  levelName,
+  formatLevel,
   loadChangesets,
   parseLevel,
   renderChangeset,
-} from "changesets/changeset"
-import { addSection, renderSection } from "changesets/changelog"
-import { createTag, listChangedFiles, listTags } from "changesets/git"
-import { Release, planReleases } from "changesets/release"
-import { Member, loadWorkspace, replaceVersion } from "changesets/workspace"
+} from "narrac/tools/changesetfiles"
+import { addSection, renderSection } from "narrac/tools/changesetlog"
+import { createTag, listChangedFiles, listTags } from "narrac/tools/changesetgit"
+import { Release, planReleases } from "narrac/tools/changesetrelease"
+import { Member, loadMembers, replaceVersion } from "narrac/tools/changesetmembers"
 
 /// What a command did: the exit code and the lines it prints.
 export struct Outcome {
@@ -90,14 +95,13 @@ function listMemberNames(members: Array<Member>): Array<string> uses alloc {
   return names
 }
 
-/// Writes `.changeset/<random-words>.md`. Each assignment reads `member:level`.
 export function addChangeset(
   root: string,
   assignments: Array<string>,
   summary: string,
   mutable random: Random.Random,
 ): Outcome uses io, alloc {
-  const members = loadWorkspace(root)
+  const members = loadMembers(root)
   if (members is Err(message)) {
     return fail([message])
   }
@@ -161,13 +165,11 @@ function pickWords(mutable random: Random.Random): string uses alloc {
 }
 
 function describeRelease(release: Release): string uses alloc {
-  return `${release.member} ${release.oldVersion} -> ${release.newVersion} (${levelName(release.level)})`
+  return `${release.member} ${release.oldVersion} -> ${release.newVersion} (${formatLevel(release.level)})`
 }
 
-/// Lists the pending releases. The exit code is 1 when a changeset is bad, or when a member
-/// changed since `since` and no changeset names it.
 export function showStatus(root: string, since: string): Outcome uses io, alloc {
-  const members = loadWorkspace(root)
+  const members = loadMembers(root)
   if (members is Err(message)) {
     return fail([message])
   }
@@ -229,10 +231,8 @@ function removeFiles(paths: Array<string>) uses io, alloc {
   }
 }
 
-/// Applies every pending changeset: new versions in the manifests, new changelog sections, and
-/// the changeset files deleted. Nothing is written when any file has a problem.
 export function applyVersion(root: string): Outcome uses io, alloc {
-  const members = loadWorkspace(root)
+  const members = loadMembers(root)
   if (members is Err(message)) {
     return fail([message])
   }
@@ -279,7 +279,7 @@ export function applyVersion(root: string): Outcome uses io, alloc {
   // Write every file next to its target first, so a file that cannot be written changes nothing
   let temporaries: Array<string> = []
   for (const #[position, path] of Arrays.entries(paths)) {
-    const temporary = `${path}.changesets-tmp`
+    const temporary = `${path}.changeset-tmp`
     Arrays.push(mutable temporaries, temporary)
     const written = Fs.writeText(temporary, contents[position])
     if (written is Err(message)) {
@@ -304,9 +304,8 @@ export function applyVersion(root: string): Outcome uses io, alloc {
   return Outcome { exitCode: 0, lines }
 }
 
-/// Creates the `<name>/v<version>` tag of each member whose tag does not exist. It never pushes.
 export function createTags(root: string): Outcome uses io, alloc {
-  const members = loadWorkspace(root)
+  const members = loadMembers(root)
   if (members is Err(message)) {
     return fail([message])
   }
@@ -330,4 +329,76 @@ export function createTags(root: string): Outcome uses io, alloc {
     Arrays.push(mutable lines, "no tags to create")
   }
   return Outcome { exitCode: 0, lines }
+}
+
+function describeCommands(): Command uses alloc {
+  return Command {
+    name: "narrac changeset",
+    summary: "Versions, changelogs and tags for the members of a workspace.",
+    commands: [
+      Command {
+        name: "add",
+        summary: "Write a changeset file: add <member>:<level> ... -m <summary>",
+        flags: [Flag { name: "message", short: "m", value: "summary", help: "what changed" }],
+        rest: Rest.Positionals,
+      },
+      Command {
+        name: "status",
+        summary: "List the pending releases; fail when a changed member has no changeset.",
+        flags: [
+          Flag { name: "since", value: "ref", help: "the git ref to compare with (default main)" },
+        ],
+      },
+      Command { name: "version", summary: "Apply the pending changesets." },
+      Command { name: "tag", summary: "Create the git tags that do not exist yet." },
+    ],
+  }
+}
+
+function printOutcome(outcome: Outcome): int uses io {
+  for (const line of outcome.lines) {
+    print(line)
+  }
+  return outcome.exitCode
+}
+
+function printError(text: string) uses io, alloc {
+  const _written = Fs.writeText("/dev/stderr", `${text}\n`)
+}
+
+function runParsed(parsed: Parsed): int uses io, alloc {
+  const path = Args.commandPath(parsed)
+  const command = path[1]
+  if (command == "add") {
+    let random = Random.fromSystem()
+    const summary = Options.withDefault(Args.value(parsed, "message"), "")
+    return printOutcome(addChangeset(".", Args.rest(parsed), summary, mutable random))
+  }
+  if (command == "status") {
+    return printOutcome(showStatus(".", Options.withDefault(Args.value(parsed, "since"), "main")))
+  }
+  if (command == "version") {
+    return printOutcome(applyVersion("."))
+  }
+  return printOutcome(createTags("."))
+}
+
+// The arguments are the whole command line: `narrac changeset <command> ...`.
+export function runChangeset(arguments: Array<string>): int uses io, alloc {
+  const description = describeCommands()
+  let commandLine = ["changeset"]
+  for (const index of Ranges.between(2, Arrays.length(arguments))) {
+    Arrays.push(mutable commandLine, arguments[index])
+  }
+  const parsed = Args.parse(description, commandLine)
+  if (parsed is Err(error)) {
+    if (error is ArgsError.Help(path)) {
+      print(Args.help(description, path))
+      return 0
+    }
+    printError(Args.formatError(error))
+    printError(Args.help(description, []))
+    return 2
+  }
+  return runParsed(parsed.value)
 }

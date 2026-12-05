@@ -387,4 +387,54 @@ The commands take a folder, and the folder decides how much work they do:
 
 `narrac fmt` gives a member without a `[fmt]` table the `[fmt]` table of the workspace root, and the defaults when the root has none. A `narra.toml` that has neither a `[package]` nor a `[fmt]` table is skipped when `narrac fmt` looks for its settings.
 
+### Releasing the members
+
+`narrac changeset` turns the changes of a workspace into new versions, changelogs and git tags. A contributor writes a small file under `.changeset/` that names the members a change touches and how big it is. When it is time to release, one command applies the pending files. Run all four commands from the workspace root.
+
+A member takes part when its `[package]` table has both a `name` and a `version`. A member without a `version` is never released: it gets no new version, no changelog and no tag, and `add` does not accept its name. Leave the `version` out of a program that nobody publishes, such as an example. A member depends on another member when its `[dependencies]` table has `name = { workspace = true }`.
+
+```sh
+narrac changeset add core:minor docs:patch -m "Add streaming reads."
+narrac changeset status
+narrac changeset version
+narrac changeset tag
+```
+
+- `add` writes `.changeset/<three-random-words>.md` and prints its path. The level of each member is `patch`, `minor` or `major`. An unknown member, an unknown level, a member named twice, no member or an empty summary is an error, and no file is written.
+- `status` lists the pending releases, one per line, such as `core 0.3.1 -> 0.4.0 (minor)`. It exits with 1 when a member changed since a git ref (`--since REF`, default `main`) and no pending changeset names it, so a pull request check can use it. A change to a member's `CHANGELOG.md` does not count.
+- `version` gives each released member its new `version` in `narra.toml`, adds a section at the top of its `CHANGELOG.md` and deletes the applied files. Only the `version = "..."` line changes. Comments, order and spacing stay. A bad changeset file changes nothing.
+- `tag` creates the git tag `<name>/v<version>` for each member whose version has no such tag yet, and prints the tags it made. It never pushes. These are the tags that other packages use to find a version.
+
+A changeset file has a block of `"member": level` lines between two `---` lines, then the summary:
+
+```md
+---
+"core": minor
+"docs": patch
+---
+
+Add streaming reads.
+```
+
+The rules for the new version:
+
+- Several changesets for one member: the highest level wins.
+- Below 1.0.0, `minor` moves 0.3.1 to 0.4.0, `patch` moves it to 0.3.2 and `major` moves it to 1.0.0. From 1.0.0 on, each level moves its own part and resets the lower ones.
+- A member that depends on a released member through `{ workspace = true }` gets a `patch` release, and so does a member that depends on that one, along the whole chain. Its changelog says `Updated dependency <name> to <version>`. A member that already has a higher level keeps it.
+- A version that is not `MAJOR.MINOR.PATCH` is an error.
+
+A release adds this at the top of the member's `CHANGELOG.md`, below its `# <name>` title:
+
+```md
+## 0.4.0
+
+### Minor changes
+
+- Add streaming reads.
+
+### Patch changes
+
+- Fix a crash on empty input.
+```
+
 Next: [9. Memory and `mutable`](09-memory-and-mutable.md).

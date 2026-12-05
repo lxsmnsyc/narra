@@ -15,6 +15,7 @@ In a command line, `PATH` is a `.nra` file or a package folder (a folder with `n
 | [`narrac explain`](#narrac-explain) | explain a diagnostic code |
 | [`narrac apply-fix`](#narrac-apply-fix) | print a file with the fix of an error applied |
 | [`narrac fmt`](#narrac-fmt) | format `.nra` files |
+| [`narrac changeset`](#narrac-changeset) | write changeset files, then version, changelog and tag the members of a workspace |
 | [`narrac query`](#narrac-query) | answer a question about a package |
 | [`narrac emit`](#narrac-emit) | print the C code of a debug build |
 | [`narrac audit`](#narrac-audit) | list the `unsafe` blocks and `@trusted` functions |
@@ -121,6 +122,21 @@ Exit codes: 0 when it printed a file, 1 for `no diagnostics`, `no such diagnosti
 | `--stdin` | read one file from the standard input and write the result to the standard output; `-` is the same. No paths with it. |
 
 Exit codes: 0 when every file is formatted (or was rewritten), 1 for a file that `--check` found unformatted, a file with a syntax error, a missing file or an unreadable `narra.toml`, 2 for a wrong command line.
+
+## narrac changeset
+
+`narrac changeset COMMAND` releases the members of a workspace. Run it from the workspace root. The members are the ones the root `narra.toml` lists, and a member takes part when its `[package]` table has a `name` and a `version`. The guide chapter [Modules and packages](../guide/08-modules-and-packages.md#releasing-the-members) explains the files and the bump rules.
+
+| Command | What it does |
+| --- | --- |
+| `add MEMBER:LEVEL... -m SUMMARY` | write `.changeset/<three-words>.md` and print its path. `LEVEL` is `patch`, `minor` or `major`. `--message` is the same as `-m`, and it may be given once. |
+| `status [--since REF]` | list the pending releases. Exit 1 when a member changed since `REF` (default `main`) and no pending changeset names it, when a changeset file has a problem, or when git cannot compare with `REF`. |
+| `version` | apply every pending changeset: new `version` lines, new `CHANGELOG.md` sections, and the changeset files deleted. Nothing is written when a file has a problem. |
+| `tag` | create the git tag `<name>/v<version>` at the current commit for each member whose version has no tag yet. It never pushes. |
+
+`narrac changeset --help` and `narrac changeset COMMAND --help` print the usage.
+
+Exit codes: 0 for success, 1 for a problem in the workspace, a changeset file, an argument value or git, 2 for a wrong command line.
 
 ## narrac query
 

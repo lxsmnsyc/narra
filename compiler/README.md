@@ -49,6 +49,10 @@ Set `NARRA_CHECK_LEAKS=1` when running a program to report allocations that are 
 
 `narrac build`, `run`, `test` and `check` (`selfhost/src/driver/driver.nra`) call `$CC` (else `cc`) to build the C. They add `-sanitize` (AddressSanitizer and UBSan) and, for `run` and `test`, `-stdin file`. `run` and `test` capture the program's output and write it after the program ends. `narrac check --json` prints one JSON line per diagnostic and `narrac explain CODE` prints the explanation, fixes included (`selfhost/src/driver/fixes.nra` and the report sites). `narrac apply-fix [--diagnostic N] [--fix M] path` prints the file a fix edits with the fix applied: N defaults to the first diagnostic that has a fix, M to 0; exit 1 when there is no such fix. Every report site passes its diagnostic code; the table is `selfhost/src/driver/diagnostics.nra`, and the `codes` suite of the test runner checks the sites.
 
+## Releases
+
+`narrac changeset add | status | version | tag` (`selfhost/src/tools/changeset*.nra`) releases the members of a workspace: changeset files under `.changeset/`, new `version` lines, `CHANGELOG.md` sections and `<name>/v<version>` git tags that are never pushed. The members, their `*` and `!` entries and their `workspace = true` dependencies come from the driver (`selfhost/src/driver/workspace.nra`), so a workspace the compiler rejects is rejected here with the same code. The text edit of the `version` line is the only manifest write. The `changeset` suite of the test runner checks it on fixture workspaces (`testdata/changeset`) and scratch git repositories. `narra.toml` has no key for it: there is no config for groups or prereleases.
+
 ## Formatting
 
 `narrac fmt` (the self-hosted compiler, `selfhost/src/tools/fmt.nra`) formats Narra source.

@@ -52,6 +52,7 @@ import {
   findMissingCases,
   isUseful,
   CaseBudget,
+  MATCH_WORK_LIMIT,
 } from "narrac/check/patterns"
 import * as Int from "std/int"
 import * as Str from "std/string"
@@ -794,6 +795,7 @@ function reportCoveredAlternatives(
   rows: Array<Array<Pattern>>,
   pattern: Pattern,
   subjectType: Type,
+  mutable budget: CaseBudget,
 ) uses alloc {
   // Each alternative is tested against the earlier arms and the alternatives before it.
   if (pattern is Pattern.PatOr(_, _, alternatives)) {
@@ -802,7 +804,7 @@ function reportCoveredAlternatives(
       Arrays.push(mutable covered, row)
     }
     for (const alternative of Arrays.values(alternatives)) {
-      if (!isUseful(checker, covered, [alternative], [subjectType])) {
+      if (!isUseful(checker, covered, [alternative], [subjectType], mutable budget)) {
         reportError(
           mutable checker,
           getPatternPos(alternative),
@@ -830,6 +832,7 @@ export function checkMatch<W: Walker>(
     return Type.TVoid
   }
   let rows: Array<Array<Pattern>> = []
+  let budget = CaseBudget { remaining: 10, work: MATCH_WORK_LIMIT, exhausted: false }
   let patternFailed = false
   let result = want
   // The declaration's own body already judged the arms of a generic instance.
@@ -852,7 +855,7 @@ export function checkMatch<W: Walker>(
 
     // An arm that no value reaches is an error, guarded or not; an or-pattern reports its alternatives.
     if (judgesArms && !(arm.pattern is Pattern.PatOr(_, _, _))) {
-      if (!isUseful(checker, rows, [arm.pattern], [subjectType])) {
+      if (!isUseful(checker, rows, [arm.pattern], [subjectType], mutable budget)) {
         reportErrorFix(
           mutable checker,
           arm.pos,
@@ -868,7 +871,7 @@ export function checkMatch<W: Walker>(
       const guardType = checkExpression(mutable checker, walker, guard, Some(Type.TBool))
       expectType(mutable checker, getExpressionPos(guard), Some(Type.TBool), guardType)
     } else if (judgesArms) {
-      reportCoveredAlternatives(mutable checker, rows, arm.pattern, subjectType)
+      reportCoveredAlternatives(mutable checker, rows, arm.pattern, subjectType, mutable budget)
       Arrays.push(mutable rows, [arm.pattern])
     }
     if (arm.block is Some(block)) {
@@ -896,9 +899,15 @@ export function checkMatch<W: Walker>(
 
   // Every value of the subject must match some arm.
   if (!patternFailed && judgesArms) {
-    let budget = CaseBudget { remaining: 10 }
     const missing = findMissingCases(checker, rows, [subjectType], mutable budget)
-    if (Arrays.length(missing) > 0) {
+    if (budget.exhausted) {
+      reportError(
+        mutable checker,
+        pos,
+        "E0727",
+        "this match has too many arms and columns to check; split it into smaller matches",
+      )
+    } else if (Arrays.length(missing) > 0) {
       let names: Array<string> = []
       let other = false
       for (const example of Arrays.values(missing)) {

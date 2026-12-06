@@ -471,10 +471,35 @@ function joinItems<T>(first: Array<T>, second: Array<T>): Array<T> from first us
   return copy(out)
 }
 
-// How many more missing cases findMissingCases may report, shared down its
-// recursion.
+// How many more missing cases findMissingCases may report, and how much work
+// the whole exhaustiveness check of a match may still do, shared down its
+// recursion. A column of wildcards multiplies the rows to search, so the work
+// is capped; exhausted tells the caller to report the match as too large.
 export struct CaseBudget {
   remaining: int
+  work: int
+  exhausted: bool
+}
+
+export const MATCH_WORK_LIMIT = 4000000
+
+// Charges one step that touches every cell of the matrix. Returns false once
+// the budget is spent.
+function spendWork(mutable budget: CaseBudget, rows: int, columns: int): bool {
+  budget.work -= 1 + rows * columns
+  if (budget.work < 0) {
+    budget.exhausted = true
+  }
+  return !budget.exhausted
+}
+
+function isWildRow(checker: Checker, row: Array<Pattern>): bool {
+  for (const pattern of Arrays.values(row)) {
+    if (!isWild(checker, pattern)) {
+      return false
+    }
+  }
+  return true
 }
 
 export function findMissingCases(
@@ -483,7 +508,9 @@ export function findMissingCases(
   types: Array<Type>,
   mutable budget: CaseBudget,
 ): Array<Array<string>> uses alloc {
-  if (budget.remaining <= 0) {
+  if (
+    budget.remaining <= 0 || !spendWork(mutable budget, Arrays.length(rows), Arrays.length(types))
+  ) {
     return []
   }
   if (Arrays.length(rows) == 0) {
@@ -492,6 +519,12 @@ export function findMissingCases(
   }
   if (Arrays.length(types) == 0) {
     return []
+  }
+  // A row of wildcards matches every value, so nothing is missing.
+  for (const row of Arrays.values(rows)) {
+    if (isWildRow(checker, row)) {
+      return []
+    }
   }
   if (hasAlternativeHead(rows)) {
     return findMissingCases(checker, expandAlternativeHeads(rows), types, mutable budget)
@@ -610,6 +643,7 @@ function isLengthUseful(
   vector: Array<Pattern>,
   type: Type,
   restTypes: Array<Type>,
+  mutable budget: CaseBudget,
 ): bool uses alloc {
   // Each length constructor the vector matches, against the rows that match it too.
   let heads: Array<Pattern> = [vector[0]]
@@ -637,6 +671,7 @@ function isLengthUseful(
           specializedRows,
           joinItems(head, restVector),
           joinItems(elementTypes, restTypes),
+          mutable budget,
         )
       ) {
         return true
@@ -736,14 +771,19 @@ export function isUseful(
   rows: Array<Array<Pattern>>,
   vector: Array<Pattern>,
   types: Array<Type>,
+  mutable budget: CaseBudget,
 ): bool uses alloc {
+  // A spent budget counts every arm as useful, so no arm is reported.
+  if (!spendWork(mutable budget, Arrays.length(rows), Arrays.length(types))) {
+    return true
+  }
   if (Arrays.length(types) == 0) {
     return Arrays.length(rows) == 0
   }
   if (vector[0] is Pattern.PatOr(_, _, alternatives)) {
     const rest = sliceItems(vector, 1, Arrays.length(vector))
     for (const alternative of Arrays.values(alternatives)) {
-      if (isUseful(checker, rows, joinItems([alternative], rest), types)) {
+      if (isUseful(checker, rows, joinItems([alternative], rest), types, mutable budget)) {
         return true
       }
     }
@@ -755,7 +795,7 @@ export function isUseful(
   const restVector = sliceItems(vector, 1, Arrays.length(vector))
   const restTypes = sliceItems(types, 1, Arrays.length(types))
   if (isLengthColumn(type) && !areAllWild(checker, expandedRows, vector[0])) {
-    return isLengthUseful(checker, expandedRows, vector, type, restTypes)
+    return isLengthUseful(checker, expandedRows, vector, type, restTypes, mutable budget)
   }
   if (count < 0 && isLiteral(vector[0])) {
     // A literal of an infinite type is covered by a wildcard or by the same literal.
@@ -770,7 +810,7 @@ export function isUseful(
         }
       }
     }
-    return isUseful(checker, matching, restVector, restTypes)
+    return isUseful(checker, matching, restVector, restTypes, mutable budget)
   }
   const selected = findPatternConstructor(checker, vector[0])
   const wildVector = selected < 0 && isWild(checker, vector[0])
@@ -788,7 +828,7 @@ export function isUseful(
         Arrays.push(mutable defaults, sliceItems(row, 1, Arrays.length(row)))
       }
     }
-    return isUseful(checker, defaults, restVector, restTypes)
+    return isUseful(checker, defaults, restVector, restTypes, mutable budget)
   }
   for (const constructorIndex of Ranges.between(0, count)) {
     if (selected >= 0 && selected != constructorIndex) {
@@ -819,6 +859,7 @@ export function isUseful(
         specializedRows,
         joinItems(head, restVector),
         joinItems(argumentTypes, restTypes),
+        mutable budget,
       )
     ) {
       return true

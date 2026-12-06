@@ -300,7 +300,7 @@ Effects: `alloc`.
 export function padStart(text: string, width: int, fill: char): string uses alloc
 ```
 
-Adds copies of `fill` before the text until it is `width` bytes long. Only whole copies are added, so a fill of several bytes can leave it shorter. A width too large to allocate runs out of memory, which aborts the program.
+Adds copies of `fill` before the text until it is `width` bytes long. Only whole copies are added, so a fill of several bytes can leave it shorter. A width too large to allocate panics with out of memory.
 
 Effects: `alloc`.
 
@@ -310,6 +310,6 @@ Effects: `alloc`.
 export function padEnd(text: string, width: int, fill: char): string uses alloc
 ```
 
-Adds copies of `fill` after the text until it is `width` bytes long. Only whole copies are added, so a fill of several bytes can leave it shorter. A width too large to allocate runs out of memory, which aborts the program.
+Adds copies of `fill` after the text until it is `width` bytes long. Only whole copies are added, so a fill of several bytes can leave it shorter. A width too large to allocate panics with out of memory.
 
 Effects: `alloc`.

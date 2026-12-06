@@ -589,7 +589,9 @@ export function run(args: Array<string>): int uses io, alloc {
     if (Semver.parse("1.4.2") is Some(release)) {
       print(Show.show(Semver.compare(version, release)))
     }
-    print(Semver.toString(Semver.bump(version, Part.Minor)))
+    if (Semver.bump(version, Part.Minor) is Some(next)) {
+      print(Semver.toString(next))
+    }
     print(Show.show(Semver.satisfies(version, "1.4.0")))
     print(Show.show(Semver.satisfies(version, "1.4.2")))
   }
@@ -608,7 +610,7 @@ false
 None
 ```
 
-`Semver.compare` returns -1, 0 or 1 and follows the precedence rules: a prerelease is below its release, and build metadata is ignored. `Semver.bump(version, part)` raises the major, minor or patch number, sets the lower numbers to 0 and drops the prerelease and the build. `Semver.satisfies(version, requirement)` is true when the version is at least the minimum named by `requirement`, which must be written as three numbers such as `1.4.0`. Any other form of requirement, such as `^1.4.0` or `1.4`, gives `false`.
+`Semver.compare` returns -1, 0 or 1 and follows the precedence rules: a prerelease is below its release, and build metadata is ignored. `Semver.bump(version, part)` raises the major, minor or patch number, sets the lower numbers to 0 and drops the prerelease and the build. It returns `None` when that number is already the largest `int`. `Semver.satisfies(version, requirement)` is true when the version is at least the minimum named by `requirement`, which must be written as three numbers such as `1.4.0`. Any other form of requirement, such as `^1.4.0` or `1.4`, gives `false`.
 
 ## Hashes: `std/digest`
 

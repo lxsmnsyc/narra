@@ -1,6 +1,7 @@
 // Edge results of std: one test for each place where a documented result used to break at an
 // extreme input. The std-tests suite runs this file with `narrac test` and wants every test to pass.
 import * as Arrays from "std/array"
+import * as F32 from "std/f32"
 import * as Float from "std/float"
 import * as Int from "std/int"
 import * as Json from "std/json"
@@ -8,10 +9,17 @@ import { Value } from "std/shape"
 import * as Regexes from "std/regex"
 import * as Semver from "std/semver"
 import { Version } from "std/semver"
+import * as Math from "std/math"
 import * as Str from "std/string"
 import * as Test from "std/test"
+import * as Toml from "std/toml"
 import * as Property from "std/test/property"
 import * as Url from "std/url"
+
+struct Reading derives Ordered {
+  level: f64
+  label: string
+}
 
 const SMALLEST = -9223372036854775807 - 1
 const LARGEST = 9223372036854775807
@@ -78,7 +86,7 @@ test "resolve gives a URL that reads back as itself" {
   Test.eq("the URLs", "resolved")
 }
 
-test "bump panics at the largest number" {
+test "bump gives None at the largest number" {
   const largest = Version {
     major: LARGEST,
     minor: LARGEST,
@@ -86,18 +94,9 @@ test "bump panics at the largest number" {
     prerelease: [],
     build: [],
   }
-  Test.panicsWith(
-    () => {
-      Semver.bump(largest, Semver.Part.Major)
-    },
-    "Semver.bump: the version number is already the largest int",
-  )
-  Test.panicsWith(
-    () => {
-      Semver.bump(largest, Semver.Part.Patch)
-    },
-    "Semver.bump: the version number is already the largest int",
-  )
+  Test.eq(Semver.bump(largest, Semver.Part.Major) is None, true)
+  Test.eq(Semver.bump(largest, Semver.Part.Minor) is None, true)
+  Test.eq(Semver.bump(largest, Semver.Part.Patch) is None, true)
   const below = Version {
     major: LARGEST - 1,
     minor: 0,
@@ -105,7 +104,11 @@ test "bump panics at the largest number" {
     prerelease: [],
     build: [],
   }
-  Test.eq(Semver.toString(Semver.bump(below, Semver.Part.Major)), "9223372036854775807.0.0")
+  if (Semver.bump(below, Semver.Part.Major) is Some(next)) {
+    Test.eq(Semver.toString(next), "9223372036854775807.0.0")
+  } else {
+    Test.eq("bump", "gave None")
+  }
 }
 
 test "Float.toString writes exponent forms that read back" {
@@ -189,4 +192,61 @@ test "padStart and padEnd keep their documented results" {
   Test.eq(Str.padEnd("a", 4, 'x'), "axxx")
   Test.eq(Str.padStart("abc", 2, 'x'), "abc")
   Test.eq(Str.padStart("a", 3, 'é'), "éa")
+}
+
+test "min, max and clamp treat NaN as above every number" {
+  const nan = 0.0 / 0.0
+  Test.eq(Float.toString(Math.max(nan, 1.0)), "nan")
+  Test.eq(Float.toString(Math.max(1.0, nan)), "nan")
+  Test.eq(Float.toString(Math.min(nan, 1.0)), "1.0")
+  Test.eq(Float.toString(Math.min(1.0, nan)), "1.0")
+  if (Math.clamp(nan, 0.0, 1.0) is Some(limited)) {
+    Test.eq(Float.toString(limited), "1.0")
+  } else {
+    Test.eq("clamp", "gave None")
+  }
+  Test.eq(Ordered.compare(nan, 1.0), Ordering.Greater)
+  Test.eq(Ordered.compare(1.0, nan), Ordering.Less)
+  Test.eq(Ordered.compare(nan, nan), Ordering.Equal)
+  Test.eq(Ordered.compare(-0.0, 0.0), Ordering.Equal)
+  Test.eq(nan < 1.0, false)
+}
+
+test "derived Ordered orders a struct with a NaN field" {
+  const nan = 0.0 / 0.0
+  Test.eq(
+    Ordered.compare(Reading { level: nan, label: "a" }, Reading { level: 1.0, label: "a" }),
+    Ordering.Greater,
+  )
+  Test.eq(
+    Ordered.compare(Reading { level: nan, label: "a" }, Reading { level: nan, label: "b" }),
+    Ordering.Less,
+  )
+  let items = [
+    Reading { level: nan, label: "x" },
+    Reading { level: 2.0, label: "y" },
+    Reading { level: 1.0, label: "z" },
+  ]
+  Arrays.sort(mutable items)
+  Test.eq(items[0].label, "z")
+  Test.eq(items[1].label, "y")
+  Test.eq(items[2].label, "x")
+}
+
+test "sort orders f32 with NaN last" {
+  const nan: f32 = F32.from(0.0 / 0.0)
+  let items: Array<f32> = [F32.from(3.0), nan, F32.from(1.0), F32.from(-2.0), nan]
+  Arrays.sort(mutable items)
+  Test.eq(F32.toString(items[0]), "-2.0")
+  Test.eq(F32.toString(items[1]), "1.0")
+  Test.eq(F32.toString(items[2]), "3.0")
+  Test.eq(F32.toString(items[3]), "nan")
+  Test.eq(F32.toString(items[4]), "nan")
+}
+
+test "TOML refuses a float too large for a Float" {
+  Test.eq(Toml.parse("a = 1e999") is Err(_), true)
+  Test.eq(Toml.parse("a = -1e999") is Err(_), true)
+  Test.eq(Toml.parse("a = inf") is Ok(_), true)
+  Test.eq(Toml.parse("a = 1e300") is Ok(_), true)
 }

@@ -51,7 +51,7 @@ Functions: [`parseQuery`](#parsequery), [`queryToString`](#querytostring).
 export function parse(text: string): Result<Url, string> uses alloc
 ```
 
-Splits a URL or a relative reference into its parts. The result is an `Err` for a space or a control character, a `%` that is not followed by two hex digits, a port that is not a number from 0 to 65535, an unclosed `[` in the host, a `:` in a host without brackets, and a relative path whose first segment has a `:`. A hostless path that starts with `/.//` is stored without the `/.`.
+Splits a URL or a relative reference into its parts. The result is an `Err` for a space or a control character, a `%` that is not followed by two hex digits, a port that is not a number from 0 to 65535, an unclosed `[` in the host, a `:` in a host without brackets, and a relative path whose first segment has a `:`. A hostless path that starts with `/.//` is stored without the `/.`, which `toString` writes back.
 
 Effects: `alloc`.
 

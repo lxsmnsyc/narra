@@ -354,6 +354,29 @@ static void narra_block_free(NARRA_HEAP_ARG void* p) {
 #endif
 #endif
 
+// The byte size of count items of item bytes each. Panics when the product
+// does not fit, so no allocation is ever smaller than its items.
+static inline size_t narra_bytes(size_t item, int64_t count) {
+  size_t bytes;
+  if (count < 0 || __builtin_mul_overflow(item, (size_t)count, &bytes)) {
+    narra_panic("runtime", "out of memory");
+  }
+  return bytes;
+}
+
+// Checked int64 sums and products for lengths. They panic instead of wrapping.
+static inline int64_t narra_len_add(int64_t a, int64_t b) {
+  int64_t sum;
+  if (__builtin_add_overflow(a, b, &sum)) narra_panic("runtime", "out of memory");
+  return sum;
+}
+static inline int64_t narra_len_sub1(int64_t a) { return a - 1; }
+static inline int64_t narra_len_mul(int64_t a, int64_t b) {
+  int64_t product;
+  if (__builtin_mul_overflow(a, b, &product)) narra_panic("runtime", "out of memory");
+  return product;
+}
+
 static void* narra_alloc(size_t n) {
 #ifdef NARRA_THREADS
   narra_heap* heap = narra_heap_here();
@@ -808,6 +831,7 @@ typedef struct lstr {
 } lstr;
 
 static lstr* lstr_new(int64_t len) {
+  if (len < 0 || len == INT64_MAX) narra_panic("runtime", "out of memory");
   lstr* s = narra_alloc(sizeof(lstr));
   s->rc = 1;
   s->len = len;
@@ -847,7 +871,7 @@ static lstr* lstr_from_cstr(const char* c) {
 }
 
 static lstr* lstr_concat(lstr* a, lstr* b) {
-  lstr* s = lstr_new(a->len + b->len);
+  lstr* s = lstr_new(narra_len_add(a->len, b->len));
   memcpy(s->data, a->data, (size_t)a->len);
   memcpy(s->data + a->len, b->data, (size_t)b->len);
   return s;
@@ -856,7 +880,7 @@ static lstr* lstr_concat(lstr* a, lstr* b) {
 static lstr* lstr_concat_n(int64_t count, lstr** parts) {
   // Sum the lengths, then copy each part once
   int64_t total = 0;
-  for (int64_t i = 0; i < count; i++) total += parts[i]->len;
+  for (int64_t i = 0; i < count; i++) total = narra_len_add(total, parts[i]->len);
   lstr* s = lstr_new(total);
   char* cursor = s->data;
   for (int64_t i = 0; i < count; i++) {
@@ -1054,7 +1078,7 @@ static int32_t narra_ordering(int c) { return c < 0 ? 0 : (c > 0 ? 2 : 1); }
 // Appends c to *acc, replacing *acc with the result.
 static void lstr_append_c(lstr** acc, const char* c) {
   int64_t n = (int64_t)strlen(c);
-  lstr* s = lstr_new((*acc)->len + n);
+  lstr* s = lstr_new(narra_len_add((*acc)->len, n));
   memcpy(s->data, (*acc)->data, (size_t)(*acc)->len);
   memcpy(s->data + (*acc)->len, c, (size_t)n);
   lstr_release(*acc);
@@ -1085,7 +1109,7 @@ static char narra_escape(char c, char q) {
 // Bytes in quotes q, with q, `\`, newline, tab and carriage return escaped.
 static lstr* narra_quote(const char* data, int64_t len, char q) {
   int64_t n = 2;
-  for (int64_t i = 0; i < len; i++) n += narra_escape(data[i], q) ? 2 : 1;
+  for (int64_t i = 0; i < len; i++) n = narra_len_add(n, narra_escape(data[i], q) ? 2 : 1);
   lstr* s = lstr_new(n);
   int64_t j = 0;
   s->data[j++] = q;
@@ -1114,7 +1138,7 @@ static lstr* narra_show_string(lstr* v) { return narra_quote(v->data, v->len, '"
 // bytes as `bytes[68 69 0a]`: two lowercase hex digits per byte.
 static lstr* narra_show_bytes(lstr* v) {
   static const char digits[] = "0123456789abcdef";
-  int64_t n = 7 + (v->len > 0 ? v->len * 3 - 1 : 0);
+  int64_t n = narra_len_add(7, v->len > 0 ? narra_len_sub1(narra_len_mul(v->len, 3)) : 0);
   lstr* s = lstr_new(n);
   memcpy(s->data, "bytes[", 6);
   int64_t j = 6;

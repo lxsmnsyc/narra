@@ -34,7 +34,7 @@ static lstr* narra_io_lossy(const char* p, size_t n) {
     memcpy(s->data, p, n);
     return s;
   }
-  lstr* s = lstr_new((int64_t)n * 3);
+  lstr* s = lstr_new(narra_len_mul((int64_t)n, 3));
   int64_t o = 0;
   size_t i = 0;
   while (i < n) {
@@ -61,7 +61,7 @@ static lstr* narra_io_lossy(const char* p, size_t n) {
 // "<what>: <message>"
 static lstr* narra_io_fail(const char* what, int64_t whatlen, const char* msg) {
   size_t ml = strlen(msg);
-  lstr* s = lstr_new(whatlen + 2 + (int64_t)ml);
+  lstr* s = lstr_new(narra_len_add(narra_len_add(whatlen, 2), (int64_t)ml));
   memcpy(s->data, what, (size_t)whatlen);
   memcpy(s->data + whatlen, ": ", 2);
   memcpy(s->data + whatlen + 2, msg, ml);

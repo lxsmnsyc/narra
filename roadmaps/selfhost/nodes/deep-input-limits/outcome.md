@@ -39,7 +39,7 @@ Known side effect, not changed: the C of a nested ternary or an `else if` chain 
 ### Match work limit (E0727)
 
 - A row of only wildcards ends `findMissingCases` at once, which removes the exponential case (30 bool columns, `#[_, .., true, .., _]` arms).
-- `CaseBudget.work` caps the whole check of a match (`MATCH_WORK_LIMIT`, 4,000,000). Only the sub-matrices that a wildcard, a constructor or an alternative builds are charged, not each call, so a flat table of literal arms does not reach the limit. A match with 5000 int arms and one with 5000 string arms check and run in 5 s with the build (`testdata/match_literal_table.nra`); the check alone takes 0.01 s, and main takes 0.3 s for 5000 int arms. A 20000-arm match checked in 15 s with the per-arm scan; the literal arms are now judged with a set of the earlier literals (`LiteralTable`), 0.01 s.
+- `CaseBudget.work` caps the whole check of a match (`MATCH_WORK_LIMIT`, 4,000,000). Only the sub-matrices that a wildcard, a constructor or an alternative builds are charged, not each call, so a flat table of literal arms does not reach the limit. A match with 5000 int arms (and 5000 string arms) passes the check in 0.01 s, where main takes 0.3 s for 5000 int arms; the sample `testdata/match_literal_table.nra` has 5000 int arms and 300 string arms, because clang at -O2 takes minutes on 5000 string comparisons. A 20000-arm match checked in 15 s with the per-arm scan; the literal arms are now judged with a set of the earlier literals (`LiteralTable`), 0.01 s.
 - E0727 sample: twelve bool columns, one arm for each choice of six `true` columns (`testdata/errors/match_work_limit.nra`); it stops in 0.05 s.
 
 ### Constant chains in the emitter

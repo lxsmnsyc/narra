@@ -33,6 +33,8 @@ import {
 } from "narrac/check/arraypatterns"
 import * as Arrays from "std/array"
 import * as Ranges from "std/range"
+import * as Sets from "std/set"
+import { Set } from "std/set"
 
 export function getPatternId(pattern: Pattern): int {
   return match (pattern) {
@@ -483,14 +485,39 @@ export struct CaseBudget {
 
 export const MATCH_WORK_LIMIT = 4000000
 
-// Charges one step that touches every cell of the matrix. Returns false once
-// the budget is spent.
+// Charges the building of one sub-matrix: the rows that a wildcard, a
+// constructor or an alternative leaves. Returns false once the budget is spent.
 function spendWork(mutable budget: CaseBudget, rows: int, columns: int): bool {
   budget.work -= 1 + rows * columns
   if (budget.work < 0) {
     budget.exhausted = true
   }
   return !budget.exhausted
+}
+
+function findMissingInside(
+  checker: Checker,
+  rows: Array<Array<Pattern>>,
+  types: Array<Type>,
+  mutable budget: CaseBudget,
+): Array<Array<string>> uses alloc {
+  if (!spendWork(mutable budget, Arrays.length(rows), Arrays.length(types))) {
+    return []
+  }
+  return findMissingCases(checker, rows, types, mutable budget)
+}
+
+function isUsefulInside(
+  checker: Checker,
+  rows: Array<Array<Pattern>>,
+  vector: Array<Pattern>,
+  types: Array<Type>,
+  mutable budget: CaseBudget,
+): bool uses alloc {
+  if (!spendWork(mutable budget, Arrays.length(rows), Arrays.length(types))) {
+    return true
+  }
+  return isUseful(checker, rows, vector, types, mutable budget)
 }
 
 function isWildRow(checker: Checker, row: Array<Pattern>): bool {
@@ -508,9 +535,7 @@ export function findMissingCases(
   types: Array<Type>,
   mutable budget: CaseBudget,
 ): Array<Array<string>> uses alloc {
-  if (
-    budget.remaining <= 0 || !spendWork(mutable budget, Arrays.length(rows), Arrays.length(types))
-  ) {
+  if (budget.remaining <= 0 || budget.exhausted) {
     return []
   }
   if (Arrays.length(rows) == 0) {
@@ -527,7 +552,7 @@ export function findMissingCases(
     }
   }
   if (hasAlternativeHead(rows)) {
-    return findMissingCases(checker, expandAlternativeHeads(rows), types, mutable budget)
+    return findMissingInside(checker, expandAlternativeHeads(rows), types, mutable budget)
   }
   const type = types[0]
   const restTypes = sliceItems(types, 1, Arrays.length(types))
@@ -553,7 +578,7 @@ export function findMissingCases(
     }
     let out: Array<Array<string>> = []
     for (const example of Arrays.values(
-      findMissingCases(checker, defaults, restTypes, mutable budget),
+      findMissingInside(checker, defaults, restTypes, mutable budget),
     )) {
       Arrays.push(mutable out, joinItems(["_"], example))
     }
@@ -576,7 +601,7 @@ export function findMissingCases(
     }
     const subTypes = joinItems(argumentTypes, restTypes)
     for (const example of Arrays.values(
-      findMissingCases(checker, specialized, subTypes, mutable budget),
+      findMissingInside(checker, specialized, subTypes, mutable budget),
     )) {
       const head = describeConstructor(
         checker,
@@ -617,7 +642,7 @@ function findMissingLengths(
     }
     const subTypes = joinItems(elementTypes, restTypes)
     for (const example of Arrays.values(
-      findMissingCases(checker, specialized, subTypes, mutable budget),
+      findMissingInside(checker, specialized, subTypes, mutable budget),
     )) {
       const head = describeLength(type, constructorIndex, limit, sliceItems(example, 0, columns))
       Arrays.push(
@@ -666,7 +691,7 @@ function isLengthUseful(
         }
       }
       if (
-        isUseful(
+        isUsefulInside(
           checker,
           specializedRows,
           joinItems(head, restVector),
@@ -766,6 +791,63 @@ function describeLiteral(literal: Expr): string uses alloc {
   return ""
 }
 
+// The literal arms of a match on an infinite type (int, string, float, char),
+// kept as a set, so that a table of literals takes one lookup per arm instead of
+// a scan of the arms before it. isPlain turns false at the first arm that is
+// neither a literal nor a wildcard.
+export struct LiteralTable {
+  keys: Set<string>
+  hasWildcard: bool
+  isPlain: bool
+}
+
+export function createLiteralTable(checker: Checker, type: Type): LiteralTable uses alloc {
+  return LiteralTable {
+    keys: Sets.create(),
+    hasWildcard: false,
+    isPlain: countConstructors(checker, type) < 0,
+  }
+}
+
+export function noteLiteralArm(
+  checker: Checker,
+  mutable table: LiteralTable,
+  pattern: Pattern,
+) uses alloc {
+  if (!table.isPlain) {
+    return
+  }
+  if (isWild(checker, pattern)) {
+    table.hasWildcard = true
+  } else if (isLiteral(pattern)) {
+    const key = describeLiteral(getPatternLiteral(pattern))
+    if (key != "") {
+      Sets.add(mutable table.keys, key)
+    }
+  } else {
+    table.isPlain = false
+  }
+}
+
+export function isUsefulArm(
+  checker: Checker,
+  table: LiteralTable,
+  rows: Array<Array<Pattern>>,
+  pattern: Pattern,
+  type: Type,
+  mutable budget: CaseBudget,
+): bool uses alloc {
+  if (table.isPlain && isLiteral(pattern)) {
+    // A literal of an infinite type is covered by a wildcard or by the same literal.
+    if (table.hasWildcard) {
+      return false
+    }
+    const key = describeLiteral(getPatternLiteral(pattern))
+    return key == "" || !Sets.has(table.keys, key)
+  }
+  return isUseful(checker, rows, [pattern], [type], mutable budget)
+}
+
 export function isUseful(
   checker: Checker,
   rows: Array<Array<Pattern>>,
@@ -774,7 +856,7 @@ export function isUseful(
   mutable budget: CaseBudget,
 ): bool uses alloc {
   // A spent budget counts every arm as useful, so no arm is reported.
-  if (!spendWork(mutable budget, Arrays.length(rows), Arrays.length(types))) {
+  if (budget.exhausted) {
     return true
   }
   if (Arrays.length(types) == 0) {
@@ -783,7 +865,7 @@ export function isUseful(
   if (vector[0] is Pattern.PatOr(_, _, alternatives)) {
     const rest = sliceItems(vector, 1, Arrays.length(vector))
     for (const alternative of Arrays.values(alternatives)) {
-      if (isUseful(checker, rows, joinItems([alternative], rest), types, mutable budget)) {
+      if (isUsefulInside(checker, rows, joinItems([alternative], rest), types, mutable budget)) {
         return true
       }
     }
@@ -810,7 +892,7 @@ export function isUseful(
         }
       }
     }
-    return isUseful(checker, matching, restVector, restTypes, mutable budget)
+    return isUsefulInside(checker, matching, restVector, restTypes, mutable budget)
   }
   const selected = findPatternConstructor(checker, vector[0])
   const wildVector = selected < 0 && isWild(checker, vector[0])
@@ -828,7 +910,7 @@ export function isUseful(
         Arrays.push(mutable defaults, sliceItems(row, 1, Arrays.length(row)))
       }
     }
-    return isUseful(checker, defaults, restVector, restTypes, mutable budget)
+    return isUsefulInside(checker, defaults, restVector, restTypes, mutable budget)
   }
   for (const constructorIndex of Ranges.between(0, count)) {
     if (selected >= 0 && selected != constructorIndex) {
@@ -854,7 +936,7 @@ export function isUseful(
       argumentCount,
     )
     if (
-      isUseful(
+      isUsefulInside(
         checker,
         specializedRows,
         joinItems(head, restVector),

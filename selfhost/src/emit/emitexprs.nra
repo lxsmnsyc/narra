@@ -1498,7 +1498,11 @@ export function declaredLocal(emitter: Emitter, nodeId: int): int {
 // constants or a fieldless constructor is emitted at each use (static). Any
 // other constant is read through a getter.
 
-function isStaticValue(emitter: Emitter, body: int, value: Expr): bool uses alloc {
+function isStaticValue(emitter: Emitter, body: int, value: Expr, depth: int): bool uses alloc {
+  // A chain of constants can be longer than the stack allows; past the limit a constant is not static.
+  if (depth > STATIC_DEPTH_LIMIT) {
+    return false
+  }
   const info = emitter.checker.bodies[body]
   return match (value) {
     Expr.IntLit(_, _, _)
@@ -1512,10 +1516,12 @@ function isStaticValue(emitter: Emitter, body: int, value: Expr): bool uses allo
       info.refs,
       info.first,
       nodeId,
+      depth + 1,
     )
-    Expr.UnaryExpr(_, _, _, operand) => isStaticValue(emitter, body, operand)
+    Expr.UnaryExpr(_, _, _, operand) => isStaticValue(emitter, body, operand, depth + 1)
     Expr.BinaryExpr(_, _, _, left, right) =>
-      isStaticValue(emitter, body, left) && isStaticValue(emitter, body, right)
+      isStaticValue(emitter, body, left, depth + 1) &&
+      isStaticValue(emitter, body, right, depth + 1)
     _ => false
   }
 }
@@ -1525,6 +1531,7 @@ function isStaticName(
   refs: Array<Ref>,
   first: int,
   nodeId: int,
+  depth: int,
 ): bool uses alloc {
   const slot = nodeId - first
   if (slot < 0 || slot >= Arrays.length(refs)) {
@@ -1532,12 +1539,18 @@ function isStaticName(
   }
   return match (refs[slot]) {
     Ref.Constructor(_, _) => true
-    Ref.Const(index) => isStaticConstant(emitter, index)
+    Ref.Const(index) => isStaticConstantAt(emitter, index, depth + 1)
     _ => false
   }
 }
 
+const STATIC_DEPTH_LIMIT = 1000
+
 export function isStaticConstant(emitter: Emitter, constIndex: int): bool uses alloc {
+  return isStaticConstantAt(emitter, constIndex, 0)
+}
+
+function isStaticConstantAt(emitter: Emitter, constIndex: int, depth: int): bool uses alloc {
   // A computed constant is static when its value is a scalar.
   if (ConstValues.findComputedValue(emitter, constIndex) is Some(computed)) {
     return ConstValues.isScalarValue(computed)
@@ -1546,7 +1559,7 @@ export function isStaticConstant(emitter: Emitter, constIndex: int): bool uses a
   if (body < 0) {
     return false
   }
-  return isStaticValue(emitter, body, emitter.checker.consts[constIndex].declaration.value)
+  return isStaticValue(emitter, body, emitter.checker.consts[constIndex].declaration.value, depth)
 }
 
 // ConstWalker emits the expressions of a static constant. They have no

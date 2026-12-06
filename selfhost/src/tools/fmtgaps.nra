@@ -1,13 +1,18 @@
-// narrac fmt-gaps <file>: puts a comment in every token gap of a file and checks what
-// the formatter does with it. A gap is the start of a token (not the end of the file);
-// the comments are `/* c */` and `// c` plus a line end. A variant that does not parse to
-// the tree of the file is skipped (a line comment that ends a statement, a block comment
-// that splits a token). Every other variant must format to a fixed point, keep the tokens
-// (without positions, line ends, commas and grouping parentheses), keep the comment texts
-// and their order, and parse to the tree of the file. The same checks as the fmt-stable
-// suite, done in one process. Prints a block per failing variant (`line:column style kind`
-// and indented details), then `gaps G variants V skipped S (block B, line L) failed F`.
-// A developer command: it is not in `narrac --help`.
+// narrac fmt-gaps [--limit N] <file>: puts a comment in every token gap of a file and
+// checks what the formatter does with it. A gap is the start of a token, or the end of
+// the file (after the last token, with the final line end kept and without it); the
+// comments are `/* c */` and `// c` plus a line end. `--limit N` tries every k-th gap
+// (k = ceil(gaps / N)) and the end of the file, for files too large for every gap. A
+// variant that does not parse to the tree of the file is skipped (a line comment that
+// ends a statement, a block comment that splits a token). Every other variant must
+// format to a fixed point, keep the tokens (without positions, line ends, commas and
+// grouping parentheses), keep the comment texts and their order, and parse to the tree
+// of the file. The same checks as the fmt-stable suite, done in one process. The token,
+// dump and strip helpers are copies of selfhost/tests/src/fmtstable.nra: the test runner
+// is a separate package that does not import narrac. Prints a block per failing variant
+// (`line:column style kind` and indented details), then `gaps G swept K stride S
+// variants V skipped S (block B, line L) failed F`. A developer command: it is not in
+// `narrac --help`.
 import { filledArray, splitString, substring } from "narrac/driver/textops"
 import * as Arrays from "std/array"
 import * as Fs from "std/fs"
@@ -30,12 +35,85 @@ struct Gap {
   offset: int
 }
 
+struct Variant {
+  style: string
+  text: string
+  offset: int
+  length: int
+}
+
+struct Options {
+  path: string
+  limit: int
+}
+
+function readOptions(arguments: Array<string>): Option<Options> uses alloc {
+  if (Arrays.length(arguments) == 3) {
+    return Some(Options { path: arguments[2], limit: 0 })
+  }
+  if (Arrays.length(arguments) == 5 && arguments[2] == "--limit") {
+    const parsed = Int.parse(arguments[3], 10)
+    if (parsed is Ok(number)) {
+      if (number >= 1) {
+        return Some(Options { path: arguments[4], limit: number })
+      }
+    }
+  }
+  return None
+}
+
+function pickStride(count: int, limit: int): int {
+  if (limit < 1 || count <= limit) {
+    return 1
+  }
+  return (count + limit - 1) / limit
+}
+
+function trimEnd(source: string): string uses alloc {
+  let end = Str.length(source)
+  while (end > 0) {
+    const byte = Str.byteAt(source, end - 1)
+    if (byte != 10 && byte != 13 && byte != 32 && byte != 9) {
+      break
+    }
+    end--
+  }
+  return substring(source, 0, end)
+}
+
+function buildVariants(source: string, gap: Gap, atEnd: bool): Array<Variant> uses alloc {
+  if (atEnd) {
+    // After the last token: with the final line end kept and without it.
+    const trimmed = trimEnd(source)
+    const length = Str.length(trimmed)
+    return [
+      Variant {
+        style: "end-block",
+        text: `${source}/* c */`,
+        offset: Str.length(source),
+        length: 7,
+      },
+      Variant { style: "end-line", text: `${source}// c\n`, offset: Str.length(source), length: 5 },
+      Variant { style: "bare-block", text: `${trimmed}/* c */`, offset: length, length: 7 },
+      Variant { style: "bare-line", text: `${trimmed}// c`, offset: length, length: 4 },
+      Variant { style: "bare-line-newline", text: `${trimmed}// c\n`, offset: length, length: 5 },
+    ]
+  }
+  const rest = Str.sliceFrom(source, gap.offset)
+  const head = substring(source, 0, gap.offset)
+  return [
+    Variant { style: "block", text: `${head}/* c */${rest}`, offset: gap.offset, length: 7 },
+    Variant { style: "line", text: `${head}// c\n${rest}`, offset: gap.offset, length: 5 },
+  ]
+}
+
 export function runFmtGaps(arguments: Array<string>): int uses io, alloc {
-  if (Arrays.length(arguments) != 3) {
-    const _ = Fs.writeText("/dev/stderr", "usage: narrac fmt-gaps <file>\n")
+  const options = readOptions(arguments)
+  if (options is None) {
+    const _ = Fs.writeText("/dev/stderr", "usage: narrac fmt-gaps [--limit N] <file>\n")
     return 2
   }
-  const read = Fs.readText(arguments[2])
+  const read = Fs.readText(options.value.path)
   if (read is Err(message)) {
     const _ = Fs.writeText("/dev/stderr", `${message}\n`)
     return 1
@@ -53,50 +131,58 @@ export function runFmtGaps(arguments: Array<string>): int uses io, alloc {
   }
   const originalTree = stripPositions(AstDump.dump(original.value.file))
   const gaps = listGaps(source, tokens.value)
+  // With a limit, every stride-th gap is tried; the end of the file always is.
+  const stride = pickStride(Arrays.length(gaps), options.value.limit)
   const config = createDefaultConfig()
   let report = Str.builder()
+  let swept = 0
+  let variants = 0
   let skippedBlocks = 0
   let skippedLines = 0
   let failed = 0
-  for (const gap of Arrays.values(gaps)) {
-    for (const style of Arrays.values(["block", "line"])) {
-      let comment = "/* c */"
-      if (style == "line") {
-        comment = "// c\n"
-      }
-      const variant = `${substring(source, 0, gap.offset)}${comment}${Str.sliceFrom(source, gap.offset)}`
+  for (const index of Ranges.between(0, Arrays.length(gaps) + 1)) {
+    const atEnd = index == Arrays.length(gaps)
+    if (!atEnd && stride != 0 && index % stride != 0) {
+      continue
+    }
+    // The gap after the last token comes last.
+    let gap = Gap { line: 0, column: 0, offset: Str.length(source) }
+    if (!atEnd) {
+      gap = gaps[index]
+    }
+    swept++
+    for (const variant of Arrays.values(buildVariants(source, gap, atEnd))) {
+      variants++
+      const isBlock = Str.contains(variant.style, "block")
       // A comment that splits a token or moves a statement end is another program.
-      const parsed = Parser.parse(variant, 0)
-      if (parsed is Err(_)) {
-        if (style == "block") {
+      const parsed = Parser.parse(variant.text, 0)
+      let sameTree = false
+      if (parsed is Ok(program)) {
+        sameTree = stripPositions(AstDump.dump(program.file)) == originalTree
+      }
+      if (!sameTree) {
+        if (isBlock) {
           skippedBlocks++
         } else {
           skippedLines++
         }
         continue
       }
-      if (stripPositions(AstDump.dump(parsed.value.file)) != originalTree) {
-        if (style == "block") {
-          skippedBlocks++
-        } else {
-          skippedLines++
-        }
-        continue
-      }
-      const problem = checkVariant(variant, originalTree, config)
+      const problem = checkVariant(variant.text, originalTree, config)
       if (problem is Some(message)) {
         failed++
         const kind = splitString(message, "\n")[0]
-        Str.append(
-          mutable report,
-          `${Int.toString(gap.line)}:${Int.toString(gap.column)} ${style} ${kind}\n`,
-        )
+        let position = `${Int.toString(gap.line)}:${Int.toString(gap.column)}`
+        if (atEnd) {
+          position = "end:0"
+        }
+        Str.append(mutable report, `${position} ${variant.style} ${kind}\n`)
         for (const line of Arrays.values(splitString(message, "\n"))) {
           Str.append(mutable report, `  ${line}\n`)
         }
         Str.append(
           mutable report,
-          `  input: ${showNear(variant, gap.offset, Str.length(comment))}\n`,
+          `  input: ${showNear(variant.text, variant.offset, variant.length)}\n`,
         )
       }
     }
@@ -104,7 +190,7 @@ export function runFmtGaps(arguments: Array<string>): int uses io, alloc {
   const skipped = skippedBlocks + skippedLines
   Str.append(
     mutable report,
-    `gaps ${Int.toString(Arrays.length(gaps))} variants ${Int.toString(2 * Arrays.length(gaps))} skipped ${Int.toString(skipped)} (block ${Int.toString(skippedBlocks)}, line ${Int.toString(skippedLines)}) failed ${Int.toString(failed)}\n`,
+    `gaps ${Int.toString(Arrays.length(gaps) + 1)} swept ${Int.toString(swept)} stride ${Int.toString(stride)} variants ${Int.toString(variants)} skipped ${Int.toString(skipped)} (block ${Int.toString(skippedBlocks)}, line ${Int.toString(skippedLines)}) failed ${Int.toString(failed)}\n`,
   )
   const written = Fs.writeText("/dev/stdout", Str.build(report))
   if (written is Err(_)) {
@@ -198,7 +284,13 @@ function listGaps(source: string, tokens: Array<Lexer.Token>): Array<Gap> uses a
     if (token.line < 1 || token.line > Arrays.length(lineStarts) || token.column < 1) {
       continue
     }
-    const offset = lineStarts[token.line - 1] + token.column - 1
+    // Columns count characters, so walk the line a character at a time.
+    let offset = lineStarts[token.line - 1]
+    for (const _ of Ranges.between(1, token.column)) {
+      if (offset < Str.length(source)) {
+        offset = Str.nextChar(source, offset)
+      }
+    }
     if (offset > Str.length(source)) {
       continue
     }
@@ -324,7 +416,8 @@ function keepTokens(dump: string): string uses alloc {
       if (index > 0) {
         const before = tokens[index - 1]
         // A `(` that starts a line, after `requires`, or after `>` (a comparison; a call with
-        // type arguments reads the same) is a grouping pair.
+        // type arguments reads the same) is a grouping pair. For `f<T>(x)` this hides a lost or
+        // added pair of call parentheses from the token check; the tree check still sees it.
         grouping =
           Str.startsWith(before, "newline ") ||
             before == "keyword return" ||

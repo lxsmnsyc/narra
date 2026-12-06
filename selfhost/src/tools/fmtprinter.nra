@@ -38,7 +38,7 @@ export struct Printer {
   printPattern: (printer: Printer, pattern: Pattern) => Doc from printer uses alloc
   printType: (printer: Printer, type: TypeExpr) => Doc uses alloc
   printBlock: (printer: Printer, block: Block) => Doc from printer uses alloc
-  lineStarts: Array<int> // byte offset of each line
+  lines: LineTable
   commentStarts: Array<int> // byte offset of each comment's first character
   commentEnds: Array<int> // byte offset after each comment's last character
 }
@@ -62,22 +62,41 @@ export function getOffset(source: string, pos: Pos): int {
   return offset
 }
 
-export function getLineStarts(source: string): Array<int> uses alloc {
-  let starts: Array<int> = [0]
-  for (const offset of Ranges.upTo(Str.length(source))) {
-    if (Str.byteAt(source, offset) == 10) {
-      Arrays.push(mutable starts, offset + 1)
-    }
-  }
-  return starts
+// Where each line starts, and whether it holds only ASCII bytes, so that a column is a byte offset.
+export struct LineTable {
+  starts: Array<int>
+  ascii: Array<bool>
 }
 
-export function getPositionOffset(source: string, lineStarts: Array<int>, pos: Pos): int {
-  if (pos.line < 1 || pos.line > Arrays.length(lineStarts)) {
+export function getLineTable(source: string): LineTable uses alloc {
+  let starts: Array<int> = [0]
+  let ascii: Array<bool> = []
+  let isAscii = true
+  for (const offset of Ranges.upTo(Str.length(source))) {
+    const byte = Str.byteAt(source, offset)
+    if (byte == 10) {
+      Arrays.push(mutable starts, offset + 1)
+      Arrays.push(mutable ascii, isAscii)
+      isAscii = true
+    } else if (byte >= 128) {
+      isAscii = false
+    }
+  }
+  Arrays.push(mutable ascii, isAscii)
+  return LineTable { starts, ascii }
+}
+
+export function getPositionOffset(source: string, lines: LineTable, pos: Pos): int {
+  if (pos.line < 1 || pos.line > Arrays.length(lines.starts)) {
     return getOffset(source, pos)
   }
   const length = Str.length(source)
-  let offset = lineStarts[pos.line - 1]
+  let offset = lines.starts[pos.line - 1]
+  // Columns count characters; in an ASCII line they are bytes.
+  if (lines.ascii[pos.line - 1]) {
+    const target = offset + (pos.column > 1 ? pos.column - 1 : 0)
+    return target < length ? target : length
+  }
   for (let column = 1; column < pos.column && offset < length; column++) {
     offset = Str.nextChar(source, offset)
   }
@@ -86,23 +105,23 @@ export function getPositionOffset(source: string, lineStarts: Array<int>, pos: P
 
 export function getCommentOffsets(
   source: string,
-  lineStarts: Array<int>,
+  lines: LineTable,
   comments: Array<Comment>,
   atEnd: bool,
 ): Array<int> uses alloc {
   let offsets: Array<int> = []
   for (const comment of Arrays.values(comments)) {
     if (atEnd) {
-      Arrays.push(mutable offsets, getPositionOffset(source, lineStarts, comment.end))
+      Arrays.push(mutable offsets, getPositionOffset(source, lines, comment.end))
     } else {
-      Arrays.push(mutable offsets, getPositionOffset(source, lineStarts, comment.pos))
+      Arrays.push(mutable offsets, getPositionOffset(source, lines, comment.pos))
     }
   }
   return offsets
 }
 
 export function getPrinterOffset(printer: Printer, pos: Pos): int {
-  return getPositionOffset(printer.source, printer.lineStarts, pos)
+  return getPositionOffset(printer.source, printer.lines, pos)
 }
 
 export function isNewlineAfter(source: string, offset: int): bool {

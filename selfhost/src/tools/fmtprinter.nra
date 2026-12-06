@@ -63,9 +63,11 @@ export function getOffset(source: string, pos: Pos): int {
 }
 
 // Where each line starts, and whether it holds only ASCII bytes, so that a column is a byte offset.
+// A line with other text keeps the byte offset of each of its characters, so a column is one lookup.
 export struct LineTable {
   starts: Array<int>
   ascii: Array<bool>
+  characters: Array<Array<int>>
 }
 
 export function getLineTable(source: string): LineTable uses alloc {
@@ -83,7 +85,22 @@ export function getLineTable(source: string): LineTable uses alloc {
     }
   }
   Arrays.push(mutable ascii, isAscii)
-  return LineTable { starts, ascii }
+  // Only a line with non-ASCII text needs the offset of each character.
+  let characters: Array<Array<int>> = []
+  const length = Str.length(source)
+  for (const index of Ranges.between(0, Arrays.length(starts))) {
+    let offsets: Array<int> = []
+    if (!ascii[index]) {
+      let offset = starts[index]
+      Arrays.push(mutable offsets, offset)
+      while (offset < length && Str.byteAt(source, offset) != 10) {
+        offset = Str.nextChar(source, offset)
+        Arrays.push(mutable offsets, offset)
+      }
+    }
+    Arrays.push(mutable characters, offsets)
+  }
+  return LineTable { starts, ascii, characters }
 }
 
 export function getPositionOffset(source: string, lines: LineTable, pos: Pos): int {
@@ -97,7 +114,17 @@ export function getPositionOffset(source: string, lines: LineTable, pos: Pos): i
     const target = offset + (pos.column > 1 ? pos.column - 1 : 0)
     return target < length ? target : length
   }
-  for (let column = 1; column < pos.column && offset < length; column++) {
+  const offsets = lines.characters[pos.line - 1]
+  const steps = pos.column - 1
+  if (steps < 1) {
+    return offset
+  }
+  if (steps < Arrays.length(offsets)) {
+    return offsets[steps]
+  }
+  // Past the end of the line the columns go on into the next line.
+  offset = offsets[Arrays.length(offsets) - 1]
+  for (let column = Arrays.length(offsets); column <= steps && offset < length; column++) {
     offset = Str.nextChar(source, offset)
   }
   return offset

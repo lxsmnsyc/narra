@@ -56,6 +56,7 @@ struct Lexer {
   tokens: Array<Token>
   keepComments: bool // lexWithComments: collect the comments the tokens skip
   comments: Array<Comment>
+  templateDepth: int // how many template strings the scan is inside
 }
 
 const KEYWORDS = Map {
@@ -299,6 +300,8 @@ const OPEN_BRACE = 123
 const CLOSE_BRACE = 125
 const COLON = 58
 
+const MAX_TEMPLATE_DEPTH = 800
+
 function createLexer(source: string, keepComments: bool): Lexer {
   return Lexer {
     source,
@@ -311,6 +314,7 @@ function createLexer(source: string, keepComments: bool): Lexer {
     tokens: [],
     keepComments,
     comments: [],
+    templateDepth: 0,
   }
 }
 
@@ -1032,7 +1036,18 @@ function skipInterpolation(mutable lexer: Lexer, line: int, column: int): Option
         return failure
       }
     } else if (character == BACKTICK) {
+      // A template inside a hole recurses, so the depth stops where the parser would stop it.
+      lexer.templateDepth++
+      if (lexer.templateDepth > MAX_TEMPLATE_DEPTH) {
+        return errorAt(
+          innerLine,
+          innerColumn,
+          "E0048",
+          `templates are nested more than ${Int.toString(MAX_TEMPLATE_DEPTH)} levels deep; split it into smaller parts`,
+        )
+      }
       const failure = skipTemplateBody(mutable lexer, innerLine, innerColumn)
+      lexer.templateDepth--
       if (failure is Some(_)) {
         return failure
       }

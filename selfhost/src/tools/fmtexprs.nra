@@ -45,6 +45,8 @@ import {
   printBracketed,
   hoistTrailingComments,
   hoistTrailingCommentsBefore,
+  hoistTrailingCommentsBetween,
+  getPrinterOffset,
   hasTrailingLineCommentBefore,
   adoptTrailingComments,
   printLeadingComments,
@@ -54,6 +56,7 @@ import {
   hasDangling,
   hasLeading,
   hasLeadingLineAnchor,
+  hasLeadingEndingLine,
   hasTrailing,
   hasCommentInParens,
   getCommentStartBefore,
@@ -112,7 +115,13 @@ function isParenthesized(printer: Printer, id: int): bool {
 
 function dropsParentheses(printer: Printer, expression: Expr): bool uses alloc {
   // A conditional keeps its pair, which printConditional prints. For any other expression, the pair
-  // is redundant until printWithMinimum finds that precedence needs it.
+  // is redundant until printWithMinimum finds that precedence needs it. A comparison keeps its pair:
+  // without it, `f((a < b), c > (d))` reads as a call with type arguments.
+  if (expression is Expr.BinaryExpr(_, _, operator, _, _)) {
+    if (operator == "<" || operator == ">") {
+      return false
+    }
+  }
   return !isConditional(expression) && hasCommentInParens(printer, expression)
 }
 
@@ -293,15 +302,51 @@ function printTypeArguments(printer: Printer, typeArguments: Array<TypeExpr>): D
   }
   // Never breaks: a line break before the closing `>` would end the statement, and Narra reads a
   // break only inside parentheses and brackets.
+  // A comment written after the closing `>` trails the last argument in the tree, but it stays
+  // behind the `>`: inside, it would split a `>>`.
+  const lastIndex = Arrays.length(typeArguments) - 1
+  const lastKey = getPosKey("t", typeArguments[lastIndex].pos)
+  let active = copy(printer)
+  let after = createEmpty()
+  const closing = getClosingBracketEnd(printer, lastKey)
+  if (closing >= 0) {
+    const hoisted = hoistTrailingCommentsBetween(printer, lastKey, closing, 2147483647)
+    active = copy(hoisted.printer)
+    after = copy(createConcat([hoisted.inline, hoisted.suffix]))
+  }
   let parts: Array<Document> = [createText("<")]
   for (const index of Ranges.between(0, Arrays.length(typeArguments))) {
     if (index > 0) {
       Arrays.push(mutable parts, createText(", "))
     }
-    Arrays.push(mutable parts, printType(printer, typeArguments[index]))
+    Arrays.push(mutable parts, printType(active, typeArguments[index]))
   }
   Arrays.push(mutable parts, createText(">"))
+  Arrays.push(mutable parts, after)
   return createConcat(parts)
+}
+
+function getClosingBracketEnd(printer: Printer, anchor: string): int uses alloc {
+  // The offset after the `>` that follows a type, or -1 when something else follows it.
+  const end = printer.trivia.ends[anchor]
+  let offset = -1
+  if (end is Some(endPos)) {
+    offset = getPrinterOffset(printer, endPos)
+  }
+  if (offset < 0) {
+    return -1
+  }
+  while (offset < Str.length(printer.source)) {
+    const byte = Str.byteAt(printer.source, offset)
+    if (byte == 62) {
+      return offset + 1
+    }
+    if (byte != 32 && byte != 9 && byte != 13) {
+      return -1
+    }
+    offset++
+  }
+  return -1
 }
 
 function printEmptyBraces(
@@ -1033,14 +1078,25 @@ function printArguments(printer: Printer, arguments: Array<Arg>): Document from 
   }
   let items: Array<Document> = []
   for (const argument of Arrays.values(arguments)) {
-    let value = printElement(printer, argument.value)
+    // A comment that ends its line moves before the name: after the name it would attach to the
+    // argument before when the output is read again.
+    const valueKey = getIdKey(getExprId(argument.value))
+    let source = copy(printer)
+    let moved = createConcat([])
+    if (
+      (argument.isMutable || argument.name is Some(_)) && hasLeadingEndingLine(printer, valueKey)
+    ) {
+      moved = printLeadingComments(printer, valueKey)
+      source = removeComments(printer, valueKey, getLeadingBefore(printer, valueKey, 2147483647))
+    }
+    let value = printElement(source, argument.value)
     if (argument.isMutable) {
       value = createConcat([createText("mutable "), value])
     }
     if (argument.name is Some(argumentName)) {
       value = createConcat([createText(`${argumentName}: `), value])
     }
-    Arrays.push(mutable items, value)
+    Arrays.push(mutable items, createConcat([moved, value]))
   }
   // When the last argument is huggable and the one before it is not, the arguments stay on the line
   // of the call and only the last one breaks, as in `f(a, (x) => { ... })`.
@@ -1554,7 +1610,9 @@ export function printPattern(printer: Printer, pattern: Pattern): Document from 
 function isLeafPattern(pattern: Pattern): bool {
   return match (pattern) {
     Pattern.PatWildcard(_, _) | Pattern.PatName(_, _, _) => true
-    Pattern.PatCtor(_, _, _, _, _, bare) => bare
+    Pattern.PatCtor(_, _, _, _, arguments, bare) => bare || Arrays.length(arguments) == 0
+    Pattern.PatTuple(_, _, arguments) => Arrays.length(arguments) == 0
+    Pattern.PatArray(_, _, elements, rest) => Arrays.length(elements) == 0 && rest is None
     _ => false
   }
 }
@@ -1741,7 +1799,21 @@ function printStructPattern(
 // ---- Types
 
 export function printType(printer: Printer, type: TypeExpr): Document uses alloc {
-  const printed = withComments(printer, getPosKey("t", type.pos), printTypeBody(printer, type))
+  const key = getPosKey("t", type.pos)
+  // A comment inside a type that has no parts of its own goes to its edges.
+  if (isLeafType(type) && hasDangling(printer, key)) {
+    const edged = moveDanglingToEdges(printer, key)
+    return withTypeSuffix(type, withComments(edged, key, printTypeBody(edged, type)))
+  }
+  const printed = withComments(printer, key, printTypeBody(printer, type))
+  return withTypeSuffix(type, printed)
+}
+
+function isLeafType(type: TypeExpr): bool {
+  return !type.isFunc && Arrays.length(type.arguments) == 0 && Arrays.length(type.effects) == 0
+}
+
+function withTypeSuffix(type: TypeExpr, printed: Document): Document from printed uses alloc {
   if (type.resultFrom != "") {
     return createConcat([printed, createText(` from ${type.resultFrom}`)])
   }

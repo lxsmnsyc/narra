@@ -80,11 +80,13 @@ import {
   printUses,
   getOffset,
   getLineStarts,
+  getPositionOffset,
   getCommentOffsets,
   hasBlankBefore,
   hasDangling,
   hasTrailing,
   hasLeading,
+  moveLeadingToDangling,
   hoistTrailingComments,
   printBracketed,
   hasCommentInParens,
@@ -286,8 +288,28 @@ function formatFile(
   return 0
 }
 
+// A comment printed after a token that is not a node attaches to another node when the output is
+// read again, so one pass can move it. The text is formatted again until a pass changes nothing,
+// which makes the output a fixed point.
+const MAX_PASSES = 5
+
 export function formatSource(text: string, config: FmtConfig): Result<string, string> uses alloc {
-  const source = Str.replace(text, "\r\n", "\n")
+  let current = text
+  for (const _pass of Ranges.upTo(MAX_PASSES)) {
+    const formatted = formatPass(current, config)
+    if (formatted is Err(message)) {
+      return Err(message)
+    }
+    if (formatted.value == current) {
+      return Ok(current)
+    }
+    current = formatted.value
+  }
+  return Err("1:1: the formatted text does not settle")
+}
+
+function formatPass(text: string, config: FmtConfig): Result<string, string> uses alloc {
+  const source = normalizeLineEnds(text)
   const traced = Parser.parseWithTrivia(source, 0)
   if (traced is Err(diagnostic)) {
     return Err(Parser.formatDiagnostic(diagnostic))
@@ -302,6 +324,43 @@ export function formatSource(text: string, config: FmtConfig): Result<string, st
     return Err(message)
   }
   return Ok(formatted)
+}
+
+// Line ends become `\n` everywhere except inside string, character and template
+// literals, whose text is the program's value.
+function normalizeLineEnds(text: string): string uses alloc {
+  if (!Str.contains(text, "\r\n")) {
+    return text
+  }
+  const lexed = Lexer.lex(text)
+  if (lexed is Err(_)) {
+    return Str.replace(text, "\r\n", "\n")
+  }
+  const lineStarts = getLineStarts(text)
+  let builder = Str.builder()
+  let copied = 0
+  for (const token of Arrays.values(lexed.value)) {
+    if (
+      token.kind != Lexer.TokenKind.TokString &&
+        token.kind != Lexer.TokenKind.TokChar &&
+        token.kind != Lexer.TokenKind.TokTemplate
+    ) {
+      continue
+    }
+    const start = getPositionOffset(text, lineStarts, Pos {
+      line: token.line,
+      column: token.column,
+    })
+    const end = getPositionOffset(text, lineStarts, Pos {
+      line: token.endLine,
+      column: token.endColumn,
+    })
+    Str.append(mutable builder, Str.replace(substring(text, copied, start), "\r\n", "\n"))
+    Str.append(mutable builder, substring(text, start, end))
+    copied = end
+  }
+  Str.append(mutable builder, Str.replace(Str.sliceFrom(text, copied), "\r\n", "\n"))
+  return Str.build(builder)
 }
 
 function findLostComment(trivia: Trivia, formatted: string): Option<string> uses alloc {
@@ -934,7 +993,7 @@ function printFunction(printer: Printer, declaration: FuncDecl): Doc from printe
           withComments(
             printer,
             `q${Int.toString(getExprId(condition))}`,
-            Docs.concat([text("requires "), printer.printExpression(printer, condition)]),
+            Docs.concat([text("requires "), printReturned(printer, condition, true)]),
           ),
         ]),
       ),
@@ -1544,9 +1603,20 @@ function printCFor(
   body: Block,
 ): Doc from printer uses alloc {
   const taken = takeLabelComments(printer, pos, label, [])
-  const active = taken.printer
+  const statementKey = getPosKey("s", pos)
+  let active = taken.printer
+  // A comment that leads the body of a loop with an empty head follows `)` or the keyword, and no
+  // part of the head holds it, so it joins the comments of the head.
   if (init is None && condition is None && step is None) {
-    return Docs.concat([taken.prefix, text("for (;;) "), printBlock(active, body)])
+    active = moveLeadingToDangling(active, getPosKey("b", body.pos), statementKey)
+  }
+  // A comment inside the loop head that no part of it holds moves to the lines above the loop.
+  let above = empty()
+  if (hasDangling(active, statementKey)) {
+    above = Docs.concat([printDangling(active, statementKey), Doc.HardLine])
+  }
+  if (init is None && condition is None && step is None) {
+    return Docs.concat([above, taken.prefix, text("for (;;) "), printBlock(active, body)])
   }
   // Each part of the head may be empty.
   let initDocument = empty()
@@ -1586,7 +1656,7 @@ function printCFor(
       text(") "),
     ]),
   )
-  return Docs.concat([taken.prefix, header, printBlock(active, body)])
+  return Docs.concat([above, taken.prefix, header, printBlock(active, body)])
 }
 
 function printFor(

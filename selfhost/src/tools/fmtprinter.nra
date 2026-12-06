@@ -72,7 +72,7 @@ export function getLineStarts(source: string): Array<int> uses alloc {
   return starts
 }
 
-function getPositionOffset(source: string, lineStarts: Array<int>, pos: Pos): int {
+export function getPositionOffset(source: string, lineStarts: Array<int>, pos: Pos): int {
   if (pos.line < 1 || pos.line > Arrays.length(lineStarts)) {
     return getOffset(source, pos)
   }
@@ -400,6 +400,21 @@ export function hasLeading(printer: Printer, anchor: string): bool uses alloc {
 export function hasLeadingLineAnchor(printer: Printer, anchor: string): bool uses alloc {
   for (const index of Arrays.values(getLeading(printer, anchor))) {
     if (!(printer.trivia.comments[index].kind is CommentKind.Block)) {
+      return true
+    }
+  }
+  return false
+}
+
+export function hasLeadingEndingLine(printer: Printer, anchor: string): bool uses alloc {
+  // A leading comment that ends its line when it is printed: a line comment, or a block comment
+  // that has a line break after it in the source.
+  for (const index of Arrays.values(getLeading(printer, anchor))) {
+    const comment = printer.trivia.comments[index]
+    if (!(comment.kind is CommentKind.Block)) {
+      return true
+    }
+    if (isNewlineAfter(printer.source, getOffset(printer.source, comment.end))) {
       return true
     }
   }
@@ -842,6 +857,15 @@ export function hoistTrailingCommentsBefore(
   anchor: string,
   limit: int,
 ): Hoisted from printer uses alloc {
+  return hoistTrailingCommentsBetween(printer, anchor, -1, limit)
+}
+
+export function hoistTrailingCommentsBetween(
+  printer: Printer,
+  anchor: string,
+  first: int,
+  limit: int,
+): Hoisted from printer uses alloc {
   // For a node that cannot break before its next part (the subject of `is`); the comments that
   // start before the limit wait for the end of the line.
   let taken: Array<int> = []
@@ -853,7 +877,8 @@ export function hoistTrailingCommentsBefore(
       continue
     }
     const comment = printer.trivia.comments[attached.comment]
-    if (getOffset(printer.source, comment.pos) >= limit) {
+    const commentStart = getOffset(printer.source, comment.pos)
+    if (commentStart >= limit || commentStart < first) {
       continue
     }
     Arrays.push(mutable taken, attached.comment)
@@ -1046,6 +1071,42 @@ export function moveLeadingToTrailing(
       Arrays.push(mutable combined, Attached {
         comment: item.comment,
         placement: Placement.Trailing,
+      })
+    } else {
+      Arrays.push(mutable kept, item)
+    }
+  }
+  for (let index = 1; index < Arrays.length(combined); index++) {
+    let position = index
+    while (position > 0 && combined[position - 1].comment > combined[position].comment) {
+      const earlier = copy(combined[position - 1])
+      combined[position - 1] = copy(combined[position])
+      combined[position] = earlier
+      position--
+    }
+  }
+  attached[fromAnchor] = kept
+  attached[toAnchor] = combined
+  return Printer { ...printer, trivia: Trivia { ...printer.trivia, attached } }
+}
+
+export function moveLeadingToDangling(
+  printer: Printer,
+  fromAnchor: string,
+  toAnchor: string,
+): Printer from printer uses alloc {
+  // The leading comments of one node become dangling comments of another, in source order.
+  let attached: Map<string, Array<Attached>> = Map {}
+  for (const key of Arrays.values(Maps.keys(printer.trivia.attached))) {
+    attached[key] = getAttached(printer, key)
+  }
+  let kept: Array<Attached> = []
+  let combined = copy(getAttached(printer, toAnchor))
+  for (const item of Arrays.values(getAttached(printer, fromAnchor))) {
+    if (item.placement is Placement.Leading) {
+      Arrays.push(mutable combined, Attached {
+        comment: item.comment,
+        placement: Placement.Dangling,
       })
     } else {
       Arrays.push(mutable kept, item)

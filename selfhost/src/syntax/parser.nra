@@ -219,6 +219,8 @@ struct Parser {
   // MAX_DEPTH, so no later pass meets a deeper tree.
   depth: int = 0
   height: int = 0
+  // The index of the `)` that closes each `(` token; filled when the first arrow function check runs.
+  parenClosers: Array<int> = []
 }
 
 // The type parameters of `<A, B: Show & Ordered, effect E, const N: int>`.
@@ -2627,35 +2629,48 @@ function acceptEscaping(mutable parser: Parser): bool {
 
 // ---- Statements
 
-function isArrowAhead(parser: Parser): bool {
-  let depth = 0
-  let index = parser.index
-  const count = Arrays.length(parser.tokens)
-  while (index < count) {
-    const token = parser.tokens[index]
-    if (token.kind == TokenKind.TokEof) {
-      return false
+// The index of the `)` that closes each `(` token, and -1 for every other token.
+function findParenClosers(tokens: Array<Token>): Array<int> uses alloc {
+  let closers: Array<int> = []
+  let open: Array<int> = []
+  for (const index of Ranges.upTo(Arrays.length(tokens))) {
+    Arrays.push(mutable closers, 0 - 1)
+    const token = tokens[index]
+    if (token.kind != TokenKind.TokPunct) {
+      continue
     }
-    if (token.kind == TokenKind.TokPunct) {
-      if (token.text == "(") {
-        depth++
-      } else if (token.text == ")") {
-        depth--
-        if (depth == 0) {
-          if (index + 1 >= count || parser.tokens[index + 1].kind != TokenKind.TokPunct) {
-            return false
-          }
-          const after = parser.tokens[index + 1].text
-          if (after == ":") {
-            return isResultTypeThenArrow(parser, index + 2)
-          }
-          return after == "=>"
-        }
+    if (token.text == "(") {
+      Arrays.push(mutable open, index)
+    } else if (token.text == ")") {
+      if (Arrays.pop(mutable open) is Some(start)) {
+        closers[start] = index
       }
     }
-    index++
   }
-  return false
+  return closers
+}
+
+function isArrowAhead(mutable parser: Parser): bool uses alloc {
+  // The closing parenthesis comes from a table built once, so a run of nested parentheses is not scanned again at each one.
+  const count = Arrays.length(parser.tokens)
+  if (Arrays.length(parser.parenClosers) != count) {
+    parser.parenClosers = findParenClosers(parser.tokens)
+  }
+  if (parser.index >= count) {
+    return false
+  }
+  const close = parser.parenClosers[parser.index]
+  if (close < 0) {
+    return false
+  }
+  if (close + 1 >= count || parser.tokens[close + 1].kind != TokenKind.TokPunct) {
+    return false
+  }
+  const after = parser.tokens[close + 1].text
+  if (after == ":") {
+    return isResultTypeThenArrow(parser, close + 2)
+  }
+  return after == "=>"
 }
 
 function isResultTypeThenArrow(parser: Parser, start: int): bool {
@@ -4280,7 +4295,7 @@ function parsePrimaryBody(mutable parser: Parser): Expr {
   }
   if (token.kind == TokenKind.TokPunct) {
     if (token.text == "(") {
-      if (isArrowAhead(parser)) {
+      if (isArrowAhead(mutable parser)) {
         return parseArrow(mutable parser)
       }
       advance(mutable parser)
@@ -4332,7 +4347,7 @@ function parseAsyncExpr(mutable parser: Parser): Expr {
     noteExpr(mutable parser, startIndex + 1, block)
     return Expr.AsyncExpr(newId(mutable parser), pos, block)
   }
-  if (isAt(parser, SYMBOL_LEFT_PAREN) && isArrowAhead(parser)) {
+  if (isAt(parser, SYMBOL_LEFT_PAREN) && isArrowAhead(mutable parser)) {
     const arrow = parseArrow(mutable parser)
     noteExpr(mutable parser, startIndex + 1, arrow)
     return Expr.AsyncExpr(newId(mutable parser), pos, arrow)

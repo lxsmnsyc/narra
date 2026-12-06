@@ -1142,7 +1142,7 @@ The `f32` value `0.1` is not exactly one tenth, and widening it to an `f64` show
 
 ### How a float prints
 
-`Float.toString`, `F32.toString` and a template hole `${...}` print the shortest digits that read back as the same number. A whole number keeps its `.0`, so a float never looks like an `int`. Values below `1e-7` or from `1e21` up use an exponent. NaN and the infinities have their own text:
+`Float.toString`, `F32.toString` and a template hole `${...}` print the shortest digits that read back as the same number. A whole number keeps its `.0`, so a float never looks like an `int`. Values below `1e-6` or from `1e21` up use an exponent. NaN and the infinities have their own text:
 
 ```narra
 import * as Float from "std/float"
@@ -1167,7 +1167,7 @@ inf
 -0.0
 ```
 
-Values from `1e-7` up to below `1e21` print in plain notation. Float division by zero needs no check, as [the division section](#dividing-by-a-name) says: it gives `inf`, `-inf` or `nan`.
+Values from `1e-6` up to below `1e21` print in plain notation. Float division by zero needs no check, as [the division section](#dividing-by-a-name) says: it gives `inf`, `-inf` or `nan`.
 
 ### Fixed decimals and reading a float
 

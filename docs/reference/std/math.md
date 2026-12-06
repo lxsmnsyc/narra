@@ -56,7 +56,7 @@ Effects: none.
 export function min<T: Ordered>(first: T, second: T): T from first
 ```
 
-Gives the smaller of two values, or `first` when they are equal.
+Gives the smaller of two values, or `first` when they are equal. For floats NaN is above every number, so `min` of a NaN and a number is the number.
 
 Effects: none.
 
@@ -66,7 +66,7 @@ Effects: none.
 export function max<T: Ordered>(first: T, second: T): T from first
 ```
 
-Gives the larger of two values, or `first` when they are equal.
+Gives the larger of two values, or `first` when they are equal. For floats NaN is above every number, so `max` of a NaN and a number is NaN.
 
 Effects: none.
 

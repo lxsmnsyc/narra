@@ -301,8 +301,10 @@ export function float(draw: Draw, low: f64, high: f64): f64 uses alloc {
     )
   }
   const step = choose(draw, FLOAT_STEPS)
-  const value = low + (high - low) * (Float.fromInt(step) / Float.fromInt(FLOAT_STEPS))
-  if (value >= high) {
+  // The weighted sum of the bounds avoids `high - low`, which is infinite for very wide bounds.
+  const fraction = Float.fromInt(step) / Float.fromInt(FLOAT_STEPS)
+  const value = low * (1.0 - fraction) + high * fraction
+  if (value >= high || value < low) {
     return low
   }
   return value
@@ -653,7 +655,15 @@ function shrinkTape<T, effect E, effect F>(
   return shrinker
 }
 
-/// Runs the generator and the property for `rounds` rounds, round `n` from seed `seed + n`. Gives the shrunk failure of the first round whose property returns `false`, or `None`. It never panics for a failing property, so test runners and scripts can print their own report.
+function advanceSeed(seed: int, round: int): int uses alloc {
+  if (Int.addChecked(seed, round) is Some(sum)) {
+    return sum
+  }
+  // The sum passed the largest int; wrapping lands just above the smallest, and 1 is added to keep the seed positive.
+  return seed + round - (-9223372036854775807 - 1) + 1
+}
+
+/// Runs the generator and the property for `rounds` rounds, round `n` from seed `seed + n`. A sum past the largest `int` continues from 1, so a positive `seed` always gives positive round seeds. Gives the shrunk failure of the first round whose property returns `false`, or `None`. It never panics for a failing property, so test runners and scripts can print their own report.
 export function search<T, effect E, effect F>(
   generate: (draw: Draw) => T uses E,
   property: (value: T) => bool uses F,
@@ -662,7 +672,7 @@ export function search<T, effect E, effect F>(
   maxShrinks: int = 500,
 ): Option<Failure<T>> uses E, F, alloc {
   for (const round of Ranges.upTo(rounds)) {
-    const roundSeed = seed + round
+    const roundSeed = advanceSeed(seed, round)
     const run = runGenerator(generate, startDraw([], roundSeed, true))
     if (!property(run.value)) {
       const shrinker = shrinkTape(

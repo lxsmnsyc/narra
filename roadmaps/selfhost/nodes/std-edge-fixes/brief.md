@@ -1,7 +1,7 @@
 ---
 id: std-edge-fixes
 title: "std keeps its documented results at the edges"
-status: todo
+status: active
 priority: must
 type: fix
 story: 

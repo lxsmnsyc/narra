@@ -1,0 +1,54 @@
+// A command-line argument with bytes that are not UTF-8 reaches `run` as valid UTF-8, each bad byte
+// replaced by U+FFFD, so string and regex functions never see invalid text. The program runs itself
+// through `sh` with such arguments, and the child checks what it received.
+import * as Env from "std/env"
+import * as Process from "std/process"
+import * as Regexes from "std/regex"
+import * as Str from "std/string"
+
+const EVERYTHING = Regexes.checked("^.+$")
+
+export function run(args: Array<string>): int uses io, alloc {
+  if (Env.get("EDGE_ARGS_CHILD") is Some(_)) {
+    return runChild(args)
+  }
+  return runParent(args[0])
+}
+
+function runParent(program: string): int uses io, alloc {
+  // \360 is the lead byte of a four byte sequence with nothing after it; \355\240\200 is an encoded surrogate.
+  const script = "exec \"$0\" \"$(printf 'a\\360')\" \"$(printf '\\355\\240\\200')\""
+  const result = Process.run(
+    "sh",
+    ["-c", script, program],
+    environment: [#["EDGE_ARGS_CHILD", "1"]],
+  )
+  if (result is Ok(finished)) {
+    const #[code, output, errorOutput] = finished
+    if (code == 0 && Str.contains(output, "child ok")) {
+      print("edge args model ok")
+      return 0
+    }
+    print(`the child failed with code ${Show.show(code)}: ${output}${errorOutput}`)
+    return 1
+  }
+  print("the child did not start")
+  return 1
+}
+
+function runChild(args: Array<string>): int uses io, alloc {
+  if (Str.length(args[1]) != 4 || Str.length(args[2]) != 9) {
+    print(`wrong lengths ${Show.show(Str.length(args[1]))} ${Show.show(Str.length(args[2]))}`)
+    return 1
+  }
+  if (!Regexes.matches(EVERYTHING, args[1]) || !Regexes.matches(EVERYTHING, args[2])) {
+    print("the pattern did not match")
+    return 1
+  }
+  if (Str.charCount(args[1]) != 2 || Str.charCount(args[2]) != 3) {
+    print("wrong character counts")
+    return 1
+  }
+  print("child ok")
+  return 0
+}

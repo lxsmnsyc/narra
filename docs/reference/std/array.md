@@ -152,7 +152,7 @@ Effects: `alloc`.
 export function sort<T: Ordered>(mutable items: Array<T>) uses alloc
 ```
 
-Sorts the items in place from smallest to largest, and keeps equal items in their order.
+Sorts the items in place from smallest to largest, and keeps equal items in their order. For `f64` and `f32` the order is total: NaN comes after every number, NaNs are equal to each other, and `-0.0` equals `0.0`, so they keep their order.
 
 Effects: `alloc`.
 

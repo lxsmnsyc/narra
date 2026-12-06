@@ -870,6 +870,87 @@ static lstr* lstr_from_cstr(const char* c) {
   return s;
 }
 
+#ifndef NARRA_IO_COMMON
+#define NARRA_IO_COMMON
+#include <errno.h>
+
+// True when p[0..n) is valid UTF-8: no overlong forms, no surrogates and
+// nothing above U+10FFFF.
+static bool narra_io_utf8(const unsigned char* p, int64_t n) {
+  int64_t i = 0;
+  while (i < n) {
+    unsigned char c = p[i];
+    int64_t k;
+    uint32_t cp;
+    if (c < 0x80) { i++; continue; }
+    if (c >= 0xC2 && c <= 0xDF) { k = 1; cp = c & 0x1F; }
+    else if (c >= 0xE0 && c <= 0xEF) { k = 2; cp = c & 0x0F; }
+    else if (c >= 0xF0 && c <= 0xF4) { k = 3; cp = c & 0x07; }
+    else return false;
+    if (i + k >= n) return false;
+    for (int64_t j = 1; j <= k; j++) {
+      if ((p[i + j] & 0xC0) != 0x80) return false;
+      cp = (cp << 6) | (p[i + j] & 0x3F);
+    }
+    if (k == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) return false;
+    if (k == 3 && (cp < 0x10000 || cp > 0x10FFFF)) return false;
+    i += k + 1;
+  }
+  return true;
+}
+
+// A string from bytes; each byte that is not valid UTF-8 becomes U+FFFD.
+static lstr* narra_io_lossy(const char* p, size_t n) {
+  if (narra_io_utf8((const unsigned char*)p, (int64_t)n)) {
+    lstr* s = lstr_new((int64_t)n);
+    memcpy(s->data, p, n);
+    return s;
+  }
+  lstr* s = lstr_new(narra_len_mul((int64_t)n, 3));
+  int64_t o = 0;
+  size_t i = 0;
+  while (i < n) {
+    size_t k = 1;
+    unsigned char c = (unsigned char)p[i];
+    if (c >= 0xC2 && c <= 0xDF) k = 2;
+    else if (c >= 0xE0 && c <= 0xEF) k = 3;
+    else if (c >= 0xF0 && c <= 0xF4) k = 4;
+    if (c < 0x80 || (k > 1 && i + k <= n && narra_io_utf8((const unsigned char*)p + i, (int64_t)k))) {
+      memcpy(s->data + o, p + i, k);
+      o += (int64_t)k;
+      i += k;
+    } else {
+      memcpy(s->data + o, "\xEF\xBF\xBD", 3);
+      o += 3;
+      i++;
+    }
+  }
+  s->len = o;
+  s->data[o] = 0;
+  return s;
+}
+
+// "<what>: <message>"
+static lstr* narra_io_fail(const char* what, int64_t whatlen, const char* msg) {
+  size_t ml = strlen(msg);
+  lstr* s = lstr_new(narra_len_add(narra_len_add(whatlen, 2), (int64_t)ml));
+  memcpy(s->data, what, (size_t)whatlen);
+  memcpy(s->data + whatlen, ": ", 2);
+  memcpy(s->data + whatlen + 2, msg, ml);
+  return s;
+}
+
+// C strings end at the first zero byte, so a string with one inside cannot
+// name a file, a command or a variable.
+static bool narra_io_no_nul(lstr* s, lstr** err) {
+  if (memchr(s->data, 0, (size_t)s->len)) {
+    *err = lstr_from_cstr("argument contains a NUL byte");
+    return false;
+  }
+  return true;
+}
+#endif
+
 static lstr* lstr_concat(lstr* a, lstr* b) {
   lstr* s = lstr_new(narra_len_add(a->len, b->len));
   memcpy(s->data, a->data, (size_t)a->len);
@@ -1067,8 +1148,17 @@ static uint64_t lstr_hash(lstr* s) {
 }
 
 static int narra_cmp_int(int64_t a, int64_t b) { return (a > b) - (a < b); }
-static int narra_cmp_f64(double a, double b) { return (a > b) - (a < b); }
-static int narra_cmp_f32(float a, float b) { return (a > b) - (a < b); }
+// A total order: NaN is above every number and equal to another NaN, and -0.0 equals 0.0.
+static int narra_cmp_f64(double a, double b) {
+  if (a != a) return b != b ? 0 : 1;
+  if (b != b) return -1;
+  return (a > b) - (a < b);
+}
+static int narra_cmp_f32(float a, float b) {
+  if (a != a) return b != b ? 0 : 1;
+  if (b != b) return -1;
+  return (a > b) - (a < b);
+}
 static int narra_cmp_bool(bool a, bool b) { return (a > b) - (a < b); }
 static int narra_cmp_char(uint32_t a, uint32_t b) { return (a > b) - (a < b); }
 

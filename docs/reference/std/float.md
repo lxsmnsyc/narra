@@ -68,7 +68,7 @@ Effects: `alloc`.
 export function toString(value: f64): string uses alloc
 ```
 
-Writes the shortest text that reads back as the same value, with at least one digit after the point. NaN and the infinities are `nan`, `inf` and `-inf`.
+Writes the shortest text that reads back as the same value, in plain form (`0.5`, `3.0`) with at least one digit after the point, or in exponent form (`1e+21`, `5e-324`) for magnitudes of 1e21 and above or below 1e-6, which has no point when one digit is enough. NaN and the infinities are `nan`, `inf` and `-inf`.
 
 Effects: `alloc`.
 

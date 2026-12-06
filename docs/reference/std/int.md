@@ -128,7 +128,7 @@ Effects: none.
 export function divmod(dividend: int, divisor: int): Option<#[int, int]>
 ```
 
-Gives the quotient and the remainder, or `None` when `divisor` is 0. The quotient rounds toward zero, so the remainder has the sign of `dividend`.
+Gives the quotient and the remainder, or `None` when `divisor` is 0 or the quotient does not fit in `int` (the smallest `int` divided by -1). The quotient rounds toward zero, so the remainder has the sign of `dividend`.
 
 Effects: none.
 
@@ -138,6 +138,6 @@ Effects: none.
 export function floorDiv(dividend: int, divisor: int): Option<int>
 ```
 
-Divides and rounds down toward negative infinity, so `floorDiv(-7, 2)` is -4. Gives `None` when `divisor` is 0.
+Divides and rounds down toward negative infinity, so `floorDiv(-7, 2)` is -4. Gives `None` when `divisor` is 0 or the quotient does not fit in `int` (the smallest `int` divided by -1).
 
 Effects: none.

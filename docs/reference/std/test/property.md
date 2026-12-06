@@ -105,7 +105,7 @@ Effects: `alloc`.
 export function search<T, effect E, effect F>(generate: (Draw) => T uses E, property: (T) => bool uses F, rounds: int = 100, seed: int = 1, maxShrinks: int = 500): Option<Failure<T>> uses E, F, alloc
 ```
 
-Runs the generator and the property for `rounds` rounds, round `n` from seed `seed + n`. Gives the shrunk failure of the first round whose property returns `false`, or `None`. It never panics for a failing property, so test runners and scripts can print their own report.
+Runs the generator and the property for `rounds` rounds, round `n` from seed `seed + n`. A sum past the largest `int` continues from 1, so a positive `seed` always gives positive round seeds. Gives the shrunk failure of the first round whose property returns `false`, or `None`. It never panics for a failing property, so test runners and scripts can print their own report.
 
 Effects: `E`, `F`, `alloc`.
 

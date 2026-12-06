@@ -51,7 +51,7 @@ Functions: [`parseQuery`](#parsequery), [`queryToString`](#querytostring).
 export function parse(text: string): Result<Url, string> uses alloc
 ```
 
-Splits a URL or a relative reference into its parts. The result is an `Err` for a space or a control character, a `%` that is not followed by two hex digits, a port that is not a number from 0 to 65535, an unclosed `[` in the host, a `:` in a host without brackets, and a relative path whose first segment has a `:`.
+Splits a URL or a relative reference into its parts. The result is an `Err` for a space or a control character, a `%` that is not followed by two hex digits, a port that is not a number from 0 to 65535, an unclosed `[` in the host, a `:` in a host without brackets, and a relative path whose first segment has a `:`. A hostless path that starts with `/.//` is stored without the `/.`, which `toString` writes back.
 
 Effects: `alloc`.
 
@@ -61,7 +61,7 @@ Effects: `alloc`.
 export function toString(url: Url): string uses alloc
 ```
 
-Writes the URL as text: `scheme:`, then `//userinfo@host:port` when it has a host, then the path, `?query` and `#fragment`.
+Writes the URL as text: `scheme:`, then `//userinfo@host:port` when it has a host, then the path, `?query` and `#fragment`. A path that starts with `//` and has no host is written with `/.` in front, and `parse` drops it again, so the text reads back as the same URL.
 
 Effects: `alloc`.
 

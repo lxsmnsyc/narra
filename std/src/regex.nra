@@ -161,6 +161,7 @@ struct Machine {
   captures: Array<int>
   counts: Array<int>
   marks: Array<int>
+  fresh: int
   generations: Array<int>
   generation: int
   side: int
@@ -1065,6 +1066,10 @@ function readUnicodeEscape(mutable parser: Parser, start: int): int {
       fail(mutable parser, start, "bad \\u{...} escape")
       return 0
     }
+    if (isSurrogate(value)) {
+      fail(mutable parser, start, "\\u{...} escape names a surrogate, which no text contains")
+      return 0
+    }
     parser.position = index + 1
     return value
   }
@@ -1085,7 +1090,16 @@ function readUnicodeEscape(mutable parser: Parser, start: int): int {
       }
     }
   }
+  // A surrogate with no partner is not a character in UTF-8 text, so no text could match it.
+  if (isSurrogate(value)) {
+    fail(mutable parser, start, "\\u escape names a lone surrogate, which no text contains")
+    return 0
+  }
   return value
+}
+
+function isSurrogate(code: int): bool {
+  return code >= 55296 && code <= 57343
 }
 
 // The value of count hex digits at position, or -1.
@@ -1557,7 +1571,8 @@ function createMachine(regex: Regex): Machine uses alloc {
     pcs: filledInts(0, size * 2),
     captures: filledInts(-1, size * slots * 2),
     counts: [0, 0],
-    marks: filledInts(0, size * 2),
+    marks: filledInts(0, size * 4),
+    fresh: 0,
     generations: [0, 0],
     generation: 0,
     side: 0,
@@ -1614,7 +1629,9 @@ function addThread(
   before: int,
   after: int,
 ) {
-  const markBase = list * machine.size
+  const threadBase = list * machine.size
+  const markBase = threadBase * 2
+  const captureSlots = (regex.groupCount + 1) * 2
   const generation = machine.generations[list]
   pushJob(mutable machine, startPc, -1, 0)
   while (machine.stackTop > 0) {
@@ -1624,12 +1641,30 @@ function addThread(
     if (slot >= 0) {
       // Undo a save once the threads after it are added.
       machine.working[slot] = machine.stackValues[top]
+      if (slot >= captureSlots) {
+        machine.fresh -= 1
+      }
       continue
     }
     let pc = machine.stackPcs[top]
-    while (machine.marks[markBase + pc] != generation) {
-      machine.marks[markBase + pc] = generation
+    while (true) {
       const op = regex.ops[pc]
+      const readsOrMatches = !(op == Op.Jump ||
+        op == Op.Split ||
+        op == Op.Save ||
+        op == Op.Reset ||
+        op == Op.Progress ||
+        op == Op.Assert)
+      // An instruction is visited once per position, and again after a repeat saved its start
+      // there, because Progress then fails where it would have passed.
+      let mark = markBase + pc
+      if (machine.fresh > 0 && !readsOrMatches) {
+        mark += machine.size
+      }
+      if (machine.marks[mark] == generation) {
+        break
+      }
+      machine.marks[mark] = generation
       if (op == Op.Jump) {
         pc = regex.firsts[pc]
       } else if (op == Op.Split) {
@@ -1640,6 +1675,9 @@ function addThread(
         const previous = machine.working[saved]
         pushJob(mutable machine, 0, saved, previous)
         machine.working[saved] = position
+        if (saved >= captureSlots) {
+          machine.fresh += 1
+        }
         pc += 1
       } else if (op == Op.Reset) {
         for (let cleared = regex.firsts[pc]; cleared < regex.seconds[pc]; cleared += 1) {
@@ -1660,8 +1698,8 @@ function addThread(
         pc += 1
       } else {
         const count = machine.counts[list]
-        machine.pcs[markBase + count] = pc
-        const captureBase = (markBase + count) * machine.slots
+        machine.pcs[threadBase + count] = pc
+        const captureBase = (threadBase + count) * machine.slots
         for (let i = 0; i < machine.slots; i += 1) {
           machine.captures[captureBase + i] = machine.working[i]
         }

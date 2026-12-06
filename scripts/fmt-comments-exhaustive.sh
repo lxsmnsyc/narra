@@ -2,10 +2,10 @@
 # Try a comment in every token gap of every testdata .nra sample, as a
 # block comment and as a line comment, and run the fmt-stable checks on the
 # result (a fixed point, the tokens, the comment texts and order, the tree).
-# The fmt-comments suite of scripts/test.sh tries a seeded pick of gaps; this
-# tries all of them in all files (samples over 3000 bytes or with a
-# non-ASCII byte are skipped). Every gap is a few process runs, so a full run
-# takes an hour or more and test.sh does not run it.
+# The fmt-comments suite of scripts/test.sh tries every gap of the samples of
+# testdata/fmt and of one other file in eight; this tries every gap of every
+# file (samples over 3000 bytes or with a non-ASCII byte are skipped). Each
+# file is one `narrac fmt-gaps` process, so the full run takes a few minutes.
 #
 #   NARRAC=out/narrac sh scripts/fmt-comments-exhaustive.sh [runner flags]
 #
@@ -30,7 +30,7 @@ EOF
 sed 's/ |.*//' "$work/known" | sort > "$work/want"
 
 status=0
-NARRA_FMT_COMMENTS_GAPS=-1 NARRA_FMT_COMMENTS_STRIDE="${NARRA_FMT_COMMENTS_STRIDE:-1}" sh scripts/test.sh --suite fmt-comments "$@" > "$work/out" 2>&1 || status=$?
+NARRA_FMT_COMMENTS_STRIDE="${NARRA_FMT_COMMENTS_STRIDE:-1}" sh scripts/test.sh --suite fmt-comments "$@" > "$work/out" 2>&1 || status=$?
 cat "$work/out"
 
 # A failing gap is a line `sample line:column style kind` (the later ones of a file are indented).

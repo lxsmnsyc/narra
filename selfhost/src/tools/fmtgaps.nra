@@ -1,0 +1,503 @@
+// narrac fmt-gaps <file>: puts a comment in every token gap of a file and checks what
+// the formatter does with it. A gap is the start of a token (not the end of the file);
+// the comments are `/* c */` and `// c` plus a line end. A variant that does not parse to
+// the tree of the file is skipped (a line comment that ends a statement, a block comment
+// that splits a token). Every other variant must format to a fixed point, keep the tokens
+// (without positions, line ends, commas and grouping parentheses), keep the comment texts
+// and their order, and parse to the tree of the file. The same checks as the fmt-stable
+// suite, done in one process. Prints a block per failing variant (`line:column style kind`
+// and indented details), then `gaps G variants V skipped S (block B, line L) failed F`.
+// A developer command: it is not in `narrac --help`.
+import { filledArray, splitString, substring } from "narrac/driver/textops"
+import * as Arrays from "std/array"
+import * as Fs from "std/fs"
+import * as Int from "std/int"
+import * as Ranges from "std/range"
+import * as Str from "std/string"
+import * as AstDump from "narrac/syntax/astdump"
+import * as Lexer from "narrac/syntax/lexer"
+import * as Parser from "narrac/syntax/parser"
+import * as TriviaDump from "narrac/syntax/triviadump"
+import { createDefaultConfig, FmtConfig } from "narrac/tools/fmtconfig"
+import { formatSource } from "narrac/tools/fmt"
+
+const MAX_LINES = 8
+const MAX_CHARACTERS = 200
+
+struct Gap {
+  line: int
+  column: int
+  offset: int
+}
+
+export function runFmtGaps(arguments: Array<string>): int uses io, alloc {
+  if (Arrays.length(arguments) != 3) {
+    const _ = Fs.writeText("/dev/stderr", "usage: narrac fmt-gaps <file>\n")
+    return 2
+  }
+  const read = Fs.readText(arguments[2])
+  if (read is Err(message)) {
+    const _ = Fs.writeText("/dev/stderr", `${message}\n`)
+    return 1
+  }
+  const source = read.value
+  const tokens = Lexer.lex(source)
+  const original = Parser.parse(source, 0)
+  if (tokens is Err(_)) {
+    const _ = Fs.writeText("/dev/stderr", "error: the file does not lex\n")
+    return 1
+  }
+  if (original is Err(_)) {
+    const _ = Fs.writeText("/dev/stderr", "error: the file does not parse\n")
+    return 1
+  }
+  const originalTree = stripPositions(AstDump.dump(original.value.file))
+  const gaps = listGaps(source, tokens.value)
+  const config = createDefaultConfig()
+  let report = Str.builder()
+  let skippedBlocks = 0
+  let skippedLines = 0
+  let failed = 0
+  for (const gap of Arrays.values(gaps)) {
+    for (const style of Arrays.values(["block", "line"])) {
+      let comment = "/* c */"
+      if (style == "line") {
+        comment = "// c\n"
+      }
+      const variant = `${substring(source, 0, gap.offset)}${comment}${Str.sliceFrom(source, gap.offset)}`
+      // A comment that splits a token or moves a statement end is another program.
+      const parsed = Parser.parse(variant, 0)
+      if (parsed is Err(_)) {
+        if (style == "block") {
+          skippedBlocks++
+        } else {
+          skippedLines++
+        }
+        continue
+      }
+      if (stripPositions(AstDump.dump(parsed.value.file)) != originalTree) {
+        if (style == "block") {
+          skippedBlocks++
+        } else {
+          skippedLines++
+        }
+        continue
+      }
+      const problem = checkVariant(variant, originalTree, config)
+      if (problem is Some(message)) {
+        failed++
+        const kind = splitString(message, "\n")[0]
+        Str.append(
+          mutable report,
+          `${Int.toString(gap.line)}:${Int.toString(gap.column)} ${style} ${kind}\n`,
+        )
+        for (const line of Arrays.values(splitString(message, "\n"))) {
+          Str.append(mutable report, `  ${line}\n`)
+        }
+        Str.append(
+          mutable report,
+          `  input: ${showNear(variant, gap.offset, Str.length(comment))}\n`,
+        )
+      }
+    }
+  }
+  const skipped = skippedBlocks + skippedLines
+  Str.append(
+    mutable report,
+    `gaps ${Int.toString(Arrays.length(gaps))} variants ${Int.toString(2 * Arrays.length(gaps))} skipped ${Int.toString(skipped)} (block ${Int.toString(skippedBlocks)}, line ${Int.toString(skippedLines)}) failed ${Int.toString(failed)}\n`,
+  )
+  const written = Fs.writeText("/dev/stdout", Str.build(report))
+  if (written is Err(_)) {
+    return 1
+  }
+  return 0
+}
+
+function checkVariant(
+  variant: string,
+  originalTree: string,
+  config: FmtConfig,
+): Option<string> uses alloc {
+  const once = formatSource(variant, config)
+  if (once is Err(message)) {
+    return Some(`format fails\n${message}`)
+  }
+  const twice = formatSource(once.value, config)
+  if (twice is Err(message)) {
+    return Some(`format of the output fails\n${message}`)
+  }
+  if (once.value != twice.value) {
+    return Some(`formatting twice differs\n${describeDifference(once.value, twice.value)}`)
+  }
+  // The tokens.
+  const beforeTokens = keepTokens(dumpTokens(variant))
+  const afterTokens = keepTokens(dumpTokens(once.value))
+  if (beforeTokens != afterTokens) {
+    return Some(`tokens differs\n${describeDifference(beforeTokens, afterTokens)}`)
+  }
+  // The comments.
+  const beforeComments = listComments(dumpTrivia(variant))
+  const afterComments = listComments(dumpTrivia(once.value))
+  if (beforeComments != afterComments) {
+    return Some(`comments differs\n${describeDifference(beforeComments, afterComments)}`)
+  }
+  // The tree.
+  const afterTree = stripPositions(dumpTree(once.value))
+  if (originalTree != afterTree) {
+    return Some(`tree differs\n${describeDifference(originalTree, afterTree)}`)
+  }
+  return None
+}
+
+function dumpTokens(source: string): string uses alloc {
+  const tokens = Lexer.lex(source)
+  if (tokens is Err(_)) {
+    return ""
+  }
+  let builder = Str.builder()
+  for (const token of Arrays.values(tokens.value)) {
+    Str.append(
+      mutable builder,
+      `${Int.toString(token.line)}:${Int.toString(token.column)} ${Lexer.getKindName(token.kind)} ${Lexer.escapeText(token.text)}\n`,
+    )
+  }
+  return Str.build(builder)
+}
+
+function dumpTrivia(source: string): string uses alloc {
+  const traced = Parser.parseWithTrivia(source, 0)
+  if (traced is Err(_)) {
+    return ""
+  }
+  const #[_parsed, trivia] = traced.value
+  return TriviaDump.dump(trivia)
+}
+
+function dumpTree(source: string): string uses alloc {
+  const parsed = Parser.parse(source, 0)
+  if (parsed is Err(_)) {
+    return ""
+  }
+  return AstDump.dump(parsed.value.file)
+}
+
+function listGaps(source: string, tokens: Array<Lexer.Token>): Array<Gap> uses alloc {
+  // lineStarts[line - 1] is the byte offset where the line starts.
+  let lineStarts = [0]
+  for (const index of Ranges.between(0, Str.length(source))) {
+    if (Str.byteAt(source, index) == 10) {
+      Arrays.push(mutable lineStarts, index + 1)
+    }
+  }
+  let gaps: Array<Gap> = []
+  for (const token of Arrays.values(tokens)) {
+    const kind = Lexer.getKindName(token.kind)
+    if (kind == "eof") {
+      continue
+    }
+    if (token.line < 1 || token.line > Arrays.length(lineStarts) || token.column < 1) {
+      continue
+    }
+    const offset = lineStarts[token.line - 1] + token.column - 1
+    if (offset > Str.length(source)) {
+      continue
+    }
+    // A line end after a comment of the file has no gap of its own.
+    const before = substring(source, lineStarts[token.line - 1], offset)
+    if (kind == "newline" && Str.contains(before, "//")) {
+      continue
+    }
+    Arrays.push(mutable gaps, Gap { line: token.line, column: token.column, offset: offset })
+  }
+  return gaps
+}
+
+function showNear(variant: string, offset: int, length: int): string uses alloc {
+  let start = offset
+  while (start > 0 && Str.byteAt(variant, start - 1) != 10) {
+    start--
+  }
+  let end = offset + length
+  while (end < Str.length(variant) && Str.byteAt(variant, end) != 10) {
+    end++
+  }
+  return Str.replace(substring(variant, start, end), "\n", "\n  ")
+}
+
+function clipLine(line: string): string uses alloc {
+  if (Str.length(line) > MAX_CHARACTERS) {
+    return `${substring(line, 0, MAX_CHARACTERS)}...`
+  }
+  return line
+}
+
+function describeDifference(want: string, got: string): string uses alloc {
+  const wantLines = splitString(want, "\n")
+  const gotLines = splitString(got, "\n")
+  // Find the first line that differs, or where one text ends.
+  let first = 0
+  while (
+    first < Arrays.length(wantLines) &&
+      first < Arrays.length(gotLines) &&
+      wantLines[first] == gotLines[first]
+  ) {
+    first++
+  }
+  let builder = Str.builder()
+  Str.append(mutable builder, `first difference at line ${Int.toString(first + 1)}\n`)
+  appendSide(mutable builder, "- ", wantLines, first)
+  appendSide(mutable builder, "+ ", gotLines, first)
+  return Str.build(builder)
+}
+
+function appendSide(
+  mutable builder: StringBuilder,
+  marker: string,
+  lines: Array<string>,
+  first: int,
+) uses alloc {
+  if (first >= Arrays.length(lines)) {
+    Str.append(mutable builder, `${marker}(end of text)\n`)
+    return
+  }
+  let shown = Arrays.length(lines)
+  if (shown > first + MAX_LINES) {
+    shown = first + MAX_LINES
+  }
+  for (const index of Ranges.between(first, shown)) {
+    Str.append(mutable builder, `${marker}${clipLine(lines[index])}\n`)
+  }
+}
+
+function isDigit(byte: int): bool {
+  return byte >= 48 && byte <= 57
+}
+
+function skipDigits(text: string, position: int): int {
+  let end = position
+  while (end < Str.length(text) && isDigit(Str.byteAt(text, end))) {
+    end++
+  }
+  return end
+}
+
+function positionEnd(text: string, position: int): int {
+  const lineEnd = skipDigits(text, position)
+  if (lineEnd == position || lineEnd >= Str.length(text) || Str.byteAt(text, lineEnd) != 58) {
+    return -1
+  }
+  const columnEnd = skipDigits(text, lineEnd + 1)
+  if (columnEnd == lineEnd + 1) {
+    return -1
+  }
+  return columnEnd
+}
+
+function dropTokenPosition(line: string): string uses alloc {
+  const end = positionEnd(line, 0)
+  if (end >= 0 && end < Str.length(line) && Str.byteAt(line, end) == 32) {
+    return Str.sliceFrom(line, end + 1)
+  }
+  return line
+}
+
+function keepTokens(dump: string): string uses alloc {
+  let tokens: Array<string> = []
+  for (const line of Arrays.values(splitString(dump, "\n"))) {
+    const token = dropTokenPosition(line)
+    Arrays.push(mutable tokens, token)
+  }
+  // The formatter sets line ends and commas, and it drops a redundant pair `((a))`,
+  // keeps a written pair, and adds one around a conditional that spans lines.
+  // Parentheses are a grouping pair when the token before the `(` cannot end an
+  // expression; call, parameter and condition parentheses stay in the sequence. The
+  // pair after a type's `uses` goes away for one effect and comes for more.
+  const count = Arrays.length(tokens)
+  let dropped: Array<bool> = filledArray(false, count)
+  // The open parentheses, as a stack of token indexes.
+  let open: Array<int> = filledArray(0, count)
+  let depth = 0
+  for (const index of Ranges.between(0, count)) {
+    const token = tokens[index]
+    if (token == "punct (") {
+      let grouping = index == 0
+      if (index > 0) {
+        const before = tokens[index - 1]
+        // A `(` that starts a line, after `requires`, or after `>` (a comparison; a call with
+        // type arguments reads the same) is a grouping pair.
+        grouping =
+          Str.startsWith(before, "newline ") ||
+            before == "keyword return" ||
+            before == "keyword uses" ||
+            before == "ident requires" ||
+            before == "keyword requires" ||
+            (Str.startsWith(before, "punct ") &&
+              before != "punct )" &&
+              before != "punct ]" &&
+              before != "punct }")
+      }
+      dropped[index] = grouping
+      open[depth] = index
+      depth++
+    } else if (token == "punct )" && depth > 0) {
+      depth--
+      dropped[index] = dropped[open[depth]]
+    }
+  }
+  let kept = Str.builder()
+  for (const index of Ranges.between(0, count)) {
+    if (
+      !dropped[index] && tokens[index] != "punct ," && !Str.startsWith(tokens[index], "newline ")
+    ) {
+      Str.append(mutable kept, tokens[index])
+      Str.append(mutable kept, "\n")
+    }
+  }
+  return Str.build(kept)
+}
+
+function stripPositions(dump: string): string uses alloc {
+  let result = Str.builder()
+  for (const line of Arrays.values(splitString(dump, "\n"))) {
+    Str.append(mutable result, stripLine(line))
+    Str.append(mutable result, "\n")
+  }
+  return Str.build(result)
+}
+
+function stripLine(line: string): string uses alloc {
+  // `^( *\S+) \d+:\d+`: indentation, a word, a space, then the position.
+  let start = 0
+  while (start < Str.length(line) && Str.byteAt(line, start) == 32) {
+    start++
+  }
+  let wordEnd = start
+  while (wordEnd < Str.length(line) && Str.byteAt(line, wordEnd) != 32) {
+    wordEnd++
+  }
+  let text = line
+  if (wordEnd > start && wordEnd < Str.length(line)) {
+    const end = positionEnd(line, wordEnd + 1)
+    if (end >= 0) {
+      text = `${substring(line, 0, wordEnd)}${Str.sliceFrom(line, end)}`
+    }
+  }
+  text = removeEnds(text)
+  return shortenHiddenNames(text)
+}
+
+function hasAt(text: string, position: int, marker: string): bool {
+  if (position + Str.length(marker) > Str.length(text)) {
+    return false
+  }
+  // Compare bytes: position may be inside a character.
+  for (const offset of Ranges.between(0, Str.length(marker))) {
+    if (Str.byteAt(text, position + offset) != Str.byteAt(marker, offset)) {
+      return false
+    }
+  }
+  return true
+}
+
+function removeEnds(text: string): string uses alloc {
+  const marker = " end="
+  let result = Str.builder()
+  let position = 0
+  while (position < Str.length(text)) {
+    if (hasAt(text, position, marker)) {
+      const end = positionEnd(text, position + Str.length(marker))
+      if (end >= 0) {
+        position = end
+        continue
+      }
+    }
+    const next = Str.nextChar(text, position)
+    Str.append(mutable result, substring(text, position, next))
+    position = next
+  }
+  return Str.build(result)
+}
+
+function shortenHiddenNames(text: string): string uses alloc {
+  const marker = "__for_"
+  if (!Str.contains(text, marker)) {
+    return text
+  }
+  let result = Str.builder()
+  let position = 0
+  while (position < Str.length(text)) {
+    if (hasAt(text, position, marker)) {
+      const firstEnd = skipDigits(text, position + Str.length(marker))
+      const hasFirst = firstEnd > position + Str.length(marker)
+      if (hasFirst && firstEnd < Str.length(text) && Str.byteAt(text, firstEnd) == 95) {
+        const secondEnd = skipDigits(text, firstEnd + 1)
+        if (secondEnd > firstEnd + 1) {
+          Str.append(mutable result, marker)
+          position = secondEnd
+          continue
+        }
+      }
+    }
+    const next = Str.nextChar(text, position)
+    Str.append(mutable result, substring(text, position, next))
+    position = next
+  }
+  return Str.build(result)
+}
+
+function commentText(line: string): Option<string> uses alloc {
+  if (!Str.startsWith(line, "comment ")) {
+    return None
+  }
+  // Skip the five leading fields: comment, number, kind, range, placement.
+  let position = 0
+  for (const _ of Arrays.values(["a", "b", "c", "d", "e"])) {
+    const space = Str.indexOf(Str.sliceFrom(line, position), " ")
+    if (space is Some(offset)) {
+      position = position + offset + 1
+    } else {
+      return None
+    }
+  }
+  const quoted = Str.sliceFrom(line, position)
+  if (Str.length(quoted) < 2 || !Str.startsWith(quoted, "\"") || !Str.endsWith(quoted, "\"")) {
+    return None
+  }
+  return Some(substring(quoted, 1, Str.length(quoted) - 1))
+}
+
+function trimCommentEnd(text: string): string uses alloc {
+  let current = text
+  while (true) {
+    let trimmed = trimSpaces(current)
+    for (const escape of Arrays.values(["\\t", "\\r", "\\n"])) {
+      if (Str.endsWith(trimmed, escape)) {
+        trimmed = substring(trimmed, 0, Str.length(trimmed) - 2)
+      }
+    }
+    if (trimmed == current) {
+      return current
+    }
+    current = trimmed
+  }
+}
+
+function trimSpaces(text: string): string uses alloc {
+  let end = Str.length(text)
+  while (end > 0 && Str.byteAt(text, end - 1) == 32) {
+    end--
+  }
+  return substring(text, 0, end)
+}
+
+function listComments(dump: string): string uses alloc {
+  let result = Str.builder()
+  for (const line of Arrays.values(splitString(dump, "\n"))) {
+    const text = commentText(line)
+    if (text is Some(quoted)) {
+      Str.append(mutable result, trimCommentEnd(quoted))
+      Str.append(mutable result, "\n")
+    }
+  }
+  return Str.build(result)
+}

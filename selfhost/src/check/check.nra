@@ -523,6 +523,7 @@ export struct Checker {
   dynamicTraits: Array<DynamicTraitUse> = []
   errors: Array<CheckError>
   errorKeys: Set<string> // file, line, column and message of each error in errors
+  fixOwners: Map<string, int> // title and start of a fix -> index in errors of the error that keeps it
   // Structs and enums in C definition order, set by finish (Go's
   // Program.Types).
   order: Array<Type>
@@ -797,6 +798,7 @@ export function newChecker(ids: int): Checker uses alloc {
     mapKeys: [],
     errors: [],
     errorKeys: Sets.create(),
+    fixOwners: Map {},
     order: [],
     heapEnums: [],
     countedStructs: [],
@@ -884,16 +886,11 @@ function reportErrorWithFixes(
   // In a chain `a + b + c` the inner errors start at the same text. Only the
   // outermost keeps its fix, because the others would leave an error.
   if (Arrays.length(fixes) > 0) {
-    for (const index of Ranges.upTo(Arrays.length(checker.errors))) {
-      const old = checker.errors[index].fixes
-      if (
-        Arrays.length(old) > 0 &&
-          old[0].title == fixes[0].title &&
-          isSamePosition(old[0].edits[0].start, fixes[0].edits[0].start)
-      ) {
-        checker.errors[index].fixes = []
-      }
+    const fixKey = `${fixes[0].title}|${Int.toString(fixes[0].edits[0].start.line)}|${Int.toString(fixes[0].edits[0].start.column)}`
+    if (checker.fixOwners[fixKey] is Some(index)) {
+      checker.errors[index].fixes = []
     }
+    checker.fixOwners[fixKey] = Arrays.length(checker.errors)
   }
   Arrays.push(mutable checker.errors, CheckError {
     code,

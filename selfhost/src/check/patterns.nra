@@ -33,8 +33,6 @@ import {
 } from "narrac/check/arraypatterns"
 import * as Arrays from "std/array"
 import * as Ranges from "std/range"
-import * as Sets from "std/set"
-import { Set } from "std/set"
 
 export function getPatternId(pattern: Pattern): int {
   return match (pattern) {
@@ -791,59 +789,228 @@ function describeLiteral(literal: Expr): string uses alloc {
   return ""
 }
 
-// The literal arms of a match on an infinite type (int, string, float, char),
-// kept as a set, so that a table of literals takes one lookup per arm instead of
-// a scan of the arms before it. isPlain turns false at the first arm that is
-// neither a literal nor a wildcard.
-export struct LiteralTable {
-  keys: Set<string>
+// A pattern as the list of its nodes in source order, one token per node: `_`
+// for a wildcard, `C<variant>`, `S<fields>`, or a literal key. ends[i] is the
+// index after the node at i and everything below it.
+struct FlatPattern {
+  tokens: Array<string>
+  ends: Array<int>
   hasWildcard: bool
-  isPlain: bool
+  isFlat: bool
 }
 
-export function createLiteralTable(checker: Checker, type: Type): LiteralTable uses alloc {
-  return LiteralTable {
-    keys: Sets.create(),
-    hasWildcard: false,
-    isPlain: countConstructors(checker, type) < 0,
+function pushToken(mutable flat: FlatPattern, token: string) uses alloc {
+  Arrays.push(mutable flat.tokens, token)
+  const end = Arrays.length(flat.tokens)
+  Arrays.push(mutable flat.ends, end)
+}
+
+function describeKey(literal: Expr): string uses alloc {
+  if (literal is Expr.BoolLit(_, _, value)) {
+    if (value) {
+      return "b1"
+    }
+    return "b0"
   }
+  return describeLiteral(literal)
 }
 
-export function noteLiteralArm(
+function getFieldType(checker: Checker, type: Type, index: int, count: int): Type from checker {
+  if (type is Type.TStruct(structIndex)) {
+    const fields = checker.structs[structIndex].fields
+    if (Arrays.length(fields) == count) {
+      return fields[index].fieldType
+    }
+  }
+  return Type.TVoid
+}
+
+function flattenPattern(
   checker: Checker,
-  mutable table: LiteralTable,
   pattern: Pattern,
+  type: Type,
+  mutable flat: FlatPattern,
 ) uses alloc {
-  if (!table.isPlain) {
+  if (!flat.isFlat) {
     return
   }
+  const start = Arrays.length(flat.tokens)
+  pushToken(mutable flat, "_")
   if (isWild(checker, pattern)) {
-    table.hasWildcard = true
-  } else if (isLiteral(pattern)) {
-    const key = describeLiteral(getPatternLiteral(pattern))
-    if (key != "") {
-      Sets.add(mutable table.keys, key)
+    flat.hasWildcard = true
+  } else if (pattern is Pattern.PatLit(_, _, literal)) {
+    const key = describeKey(literal)
+    flat.tokens[start] = key
+    flat.isFlat = key != ""
+  } else if (pattern is Pattern.PatName(nodeId, _, _)) {
+    if (getRef(checker, nodeId) is Ref.Constructor(enumIndex, variantIndex)) {
+      flat.tokens[start] = `C${Int.toString(variantIndex)}`
+      flat.isFlat = Arrays.length(checker.enums[enumIndex].variants[variantIndex].fields) == 0
+    } else {
+      flat.isFlat = false
+    }
+  } else if (pattern is Pattern.PatCtor(nodeId, _, _, _, arguments, bare)) {
+    if (getRef(checker, nodeId) is Ref.Constructor(enumIndex, variantIndex)) {
+      const fields = checker.enums[enumIndex].variants[variantIndex].fields
+      flat.tokens[start] = `C${Int.toString(variantIndex)}`
+      if (bare) {
+        flat.isFlat = Arrays.length(fields) == 0
+      } else if (Arrays.length(arguments) != Arrays.length(fields)) {
+        flat.isFlat = false
+      } else {
+        for (const index of Ranges.between(0, Arrays.length(fields))) {
+          flattenPattern(checker, arguments[index], fields[index].fieldType, mutable flat)
+        }
+      }
+    } else {
+      flat.isFlat = false
+    }
+  } else if (pattern is Pattern.PatTuple(_, _, arguments)) {
+    const count = Arrays.length(arguments)
+    flat.tokens[start] = `S${Int.toString(count)}`
+    for (const index of Ranges.between(0, count)) {
+      flattenPattern(
+        checker,
+        arguments[index],
+        getFieldType(checker, type, index, count),
+        mutable flat,
+      )
+    }
+  } else if (pattern is Pattern.PatStruct(_, _, fieldPatterns)) {
+    if (type is Type.TStruct(structIndex)) {
+      const structFields = checker.structs[structIndex].fields
+      const count = Arrays.length(structFields)
+      flat.tokens[start] = `S${Int.toString(count)}`
+      for (const index of Ranges.between(0, count)) {
+        let found = createWildcard()
+        for (const fieldPattern of Arrays.values(fieldPatterns)) {
+          if (fieldPattern.name == structFields[index].name) {
+            found = fieldPattern.pattern
+          }
+        }
+        flattenPattern(checker, found, structFields[index].fieldType, mutable flat)
+      }
+    } else {
+      flat.isFlat = false
     }
   } else {
-    table.isPlain = false
+    flat.isFlat = false
   }
+  flat.ends[start] = Arrays.length(flat.tokens)
+}
+
+function createFlatPattern(checker: Checker, pattern: Pattern, type: Type): FlatPattern uses alloc {
+  let flat = FlatPattern { tokens: [], ends: [], hasWildcard: false, isFlat: true }
+  flattenPattern(checker, pattern, type, mutable flat)
+  return copy(flat)
+}
+
+// The earlier arms of a match as a trie over their flattened patterns, so that
+// an arm made of literals and constructors is judged by one walk down the
+// trie instead of a scan of the arms before it. isComplete turns false at the
+// first arm that cannot be flattened (an array pattern, for example); the
+// trie then says nothing.
+export struct ArmTrie {
+  edges: Map<string, int>
+  nodeCount: int
+  isComplete: bool
+}
+
+export function createArmTrie(): ArmTrie uses alloc {
+  return ArmTrie { edges: Map {}, nodeCount: 1, isComplete: true }
+}
+
+function addEdge(mutable trie: ArmTrie, node: int, token: string): int uses alloc {
+  const key = `${Int.toString(node)}|${token}`
+  if (trie.edges[key] is Some(child)) {
+    return child
+  }
+  const child = trie.nodeCount
+  trie.nodeCount += 1
+  trie.edges[key] = child
+  return child
+}
+
+export function noteArm(
+  checker: Checker,
+  mutable trie: ArmTrie,
+  pattern: Pattern,
+  type: Type,
+) uses alloc {
+  if (!trie.isComplete) {
+    return
+  }
+  if (pattern is Pattern.PatOr(_, _, alternatives)) {
+    for (const alternative of Arrays.values(alternatives)) {
+      noteArm(checker, mutable trie, alternative, type)
+    }
+    return
+  }
+  const flat = createFlatPattern(checker, pattern, type)
+  if (!flat.isFlat) {
+    trie.isComplete = false
+    return
+  }
+  let node = 0
+  for (const token of Arrays.values(flat.tokens)) {
+    node = addEdge(mutable trie, node, token)
+  }
+  addEdge(mutable trie, node, "$")
+}
+
+// Whether an arm of the trie matches every value of the flattened pattern.
+function isCovered(
+  trie: ArmTrie,
+  flat: FlatPattern,
+  startNode: int,
+  startIndex: int,
+  mutable budget: CaseBudget,
+): bool uses alloc {
+  let node = startNode
+  let index = startIndex
+  const count = Arrays.length(flat.tokens)
+  while (!budget.exhausted) {
+    budget.work -= 1
+    if (budget.work < 0) {
+      budget.exhausted = true
+    }
+    if (index == count) {
+      return trie.edges[`${Int.toString(node)}|$`] is Some(_)
+    }
+    // An earlier wildcard here matches the whole subtree.
+    if (trie.edges[`${Int.toString(node)}|_`] is Some(child)) {
+      if (isCovered(trie, flat, child, flat.ends[index], mutable budget)) {
+        return true
+      }
+    }
+    if (flat.tokens[index] == "_") {
+      return false
+    }
+    if (trie.edges[`${Int.toString(node)}|${flat.tokens[index]}`] is Some(child)) {
+      node = child
+      index += 1
+    } else {
+      return false
+    }
+  }
+  return false
 }
 
 export function isUsefulArm(
   checker: Checker,
-  table: LiteralTable,
+  trie: ArmTrie,
   rows: Array<Array<Pattern>>,
   pattern: Pattern,
   type: Type,
   mutable budget: CaseBudget,
 ): bool uses alloc {
-  if (table.isPlain && isLiteral(pattern)) {
-    // A literal of an infinite type is covered by a wildcard or by the same literal.
-    if (table.hasWildcard) {
-      return false
+  if (trie.isComplete) {
+    const flat = createFlatPattern(checker, pattern, type)
+    // Only an arm without wildcards is a single value to look up.
+    if (flat.isFlat && !flat.hasWildcard) {
+      // A spent budget ends the walk uncovered, so the arm counts as useful, like isUseful.
+      return !isCovered(trie, flat, 0, 0, mutable budget)
     }
-    const key = describeLiteral(getPatternLiteral(pattern))
-    return key == "" || !Sets.has(table.keys, key)
   }
   return isUseful(checker, rows, [pattern], [type], mutable budget)
 }

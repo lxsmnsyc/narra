@@ -1596,6 +1596,17 @@ In `narra.toml`, a line that starts with `[` names a table, such as `[package]`,
 
 Fix: end the line with `]`.
 
+#### E0407
+
+```text
+the table [%s] is written twice
+the key %s is written twice in [%s]
+```
+
+A table or a key of `narra.toml` appears twice. TOML allows each table once and each key once per table, and the manifest reader and `narrac changeset` would otherwise disagree about which one counts.
+
+Fix: delete one of the two, or merge them.
+
 #### E0408
 
 ```text
@@ -1789,12 +1800,12 @@ Example: `json = { git = "https://example.com/narra-json", version = "1.2.0" }`.
 #### E0431
 
 ```text
-version %q is not MAJOR.MINOR.PATCH
+version %q is not MAJOR.MINOR.PATCH, three numbers without leading zeros
 ```
 
-A version has three numbers, `MAJOR.MINOR.PATCH`.
+A version has three numbers, `MAJOR.MINOR.PATCH`, and no number starts with a zero unless it is 0 itself.
 
-Fix: `"1.0"` becomes `"1.0.0"`.
+Fix: `"1.0"` becomes `"1.0.0"`, and `"01.1.0"` becomes `"1.1.0"`.
 
 #### E0432
 
@@ -2141,6 +2152,17 @@ Fix: import one of the listed paths, or add the module to `[exports]` of that pa
 Modules under `std/internal/` and `std/ext/` are parts of the standard library that only the library itself imports. The message lists the modules you can import.
 
 Fix: import one of those modules instead.
+
+#### E0475
+
+```text
+the source %s is a link to a file outside the package
+the source %s cannot be resolved to a real path
+```
+
+A `.nra` file or folder under `src/` is a symbolic link whose real path is outside the package's `src/` folder. The compiler reads module sources from inside the package only.
+
+Fix: copy the file into `src/`, or remove the link. A link that does not resolve is the same error.
 
 #### E0480
 

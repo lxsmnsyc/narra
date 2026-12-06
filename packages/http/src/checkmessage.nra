@@ -173,11 +173,15 @@ function checkRefusals(report: Report) uses io, alloc {
 }
 
 function classifyRequest(headerLines: string, limit: int): string uses alloc {
-  const parsed = Message.parseRequestHead(`POST / HTTP/1.1\r\nHost: h${headerLines}`)
+  return classifyVersioned("HTTP/1.1", headerLines, limit)
+}
+
+function classifyVersioned(version: string, headerLines: string, limit: int): string uses alloc {
+  const parsed = Message.parseRequestHead(`POST / ${version}\r\nHost: h${headerLines}`)
   if (parsed is Err(_)) {
     return "bad head"
   }
-  const framing = Message.requestFraming(parsed.value.headers, limit)
+  const framing = Message.requestFraming(parsed.value.version, parsed.value.headers, limit)
   if (framing is Err(rejection)) {
     return Int.toString(Message.chooseStatus(rejection))
   }
@@ -222,6 +226,18 @@ function checkRequestFraming(report: Report) uses io, alloc {
     "request framing: chunked in capitals",
     classifyRequest("\r\nTransfer-Encoding: Chunked", 100),
     "chunked",
+  )
+  expectText(
+    report,
+    "request framing: chunked on HTTP/1.0 is 400",
+    classifyVersioned("HTTP/1.0", "\r\nTransfer-Encoding: chunked", 100),
+    "400",
+  )
+  expectText(
+    report,
+    "request framing: a length on HTTP/1.0 is kept",
+    classifyVersioned("HTTP/1.0", "\r\nContent-Length: 5", 100),
+    "length 5",
   )
   expectText(
     report,
@@ -279,12 +295,17 @@ function checkRequestFraming(report: Report) uses io, alloc {
   )
 }
 
-function classifyResponse(method: Method, status: int, headerLines: string): string uses alloc {
+function classifyResponse(
+  version: int,
+  method: Method,
+  status: int,
+  headerLines: string,
+): string uses alloc {
   const parsed = Message.parseRequestHead(`GET / HTTP/1.1\r\nHost: h${headerLines}`)
   if (parsed is Err(_)) {
     return "bad head"
   }
-  const framing = Message.responseFraming(method, status, parsed.value.headers)
+  const framing = Message.responseFraming(version, method, status, parsed.value.headers)
   if (framing is Err(_)) {
     return "error"
   }
@@ -294,38 +315,56 @@ function classifyResponse(method: Method, status: int, headerLines: string): str
 function checkResponseFraming(report: Report) uses io, alloc {
   expectText(
     report,
+    "response framing: chunked on HTTP/1.0 is an error",
+    classifyResponse(0, Method.Get, 200, "\r\nTransfer-Encoding: chunked"),
+    "error",
+  )
+  expectText(
+    report,
+    "response framing: a length on HTTP/1.0 stays",
+    classifyResponse(0, Method.Get, 200, "\r\nContent-Length: 7"),
+    "length 7",
+  )
+  expectText(
+    report,
+    "response framing: Transfer-Encoding with Content-Length is an error",
+    classifyResponse(1, Method.Get, 200, "\r\nTransfer-Encoding: chunked\r\nContent-Length: 7"),
+    "error",
+  )
+  expectText(
+    report,
     "response framing: a length",
-    classifyResponse(Method.Get, 200, "\r\nContent-Length: 7"),
+    classifyResponse(1, Method.Get, 200, "\r\nContent-Length: 7"),
     "length 7",
   )
   expectText(
     report,
     "response framing: chunked",
-    classifyResponse(Method.Get, 200, "\r\nTransfer-Encoding: chunked"),
+    classifyResponse(1, Method.Get, 200, "\r\nTransfer-Encoding: chunked"),
     "chunked",
   )
   expectText(
     report,
     "response framing: neither runs until close",
-    classifyResponse(Method.Get, 200, ""),
+    classifyResponse(1, Method.Get, 200, ""),
     "until close",
   )
   expectText(
     report,
     "response framing: HEAD has no body",
-    classifyResponse(Method.Head, 200, "\r\nContent-Length: 7"),
+    classifyResponse(1, Method.Head, 200, "\r\nContent-Length: 7"),
     "empty",
   )
   expectText(
     report,
     "response framing: 204 has no body",
-    classifyResponse(Method.Get, 204, ""),
+    classifyResponse(1, Method.Get, 204, ""),
     "empty",
   )
   expectText(
     report,
     "response framing: 304 has no body",
-    classifyResponse(Method.Get, 304, "\r\nContent-Length: 7"),
+    classifyResponse(1, Method.Get, 304, "\r\nContent-Length: 7"),
     "empty",
   )
   const response = Message.parseResponseHead("HTTP/1.1 404 Not Found\r\nContent-Length: 3")
@@ -492,7 +531,7 @@ function checkFuzz(report: Report) uses io, alloc {
     const request = Message.parseRequestHead(text)
     if (request is Ok(head)) {
       accepted += 1
-      const framing = Message.requestFraming(head.headers, 1000)
+      const framing = Message.requestFraming(head.version, head.headers, 1000)
       if (framing is Err(_)) {
         refused += 1
       }

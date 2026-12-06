@@ -21,6 +21,7 @@ import {
   parseLevel,
   renderChangeset,
 } from "narrac/tools/changesetfiles"
+import { splitString } from "narrac/driver/textops"
 import { addSection, renderSection } from "narrac/tools/changesetlog"
 import { createTag, listChangedFiles, listTags } from "narrac/tools/changesetgit"
 import { Release, planReleases } from "narrac/tools/changesetrelease"
@@ -232,6 +233,24 @@ function removeFiles(paths: Array<string>) uses io, alloc {
 }
 
 export function applyVersion(root: string): Outcome uses io, alloc {
+  // A journal left by a failed run holds the plan that run committed to; finish it, plan nothing new
+  const journalPath = `${root}/.changeset/${JOURNAL_NAME}`
+  if (Fs.exists(journalPath)) {
+    let resumedLines = ["finished the version run that failed before"]
+    const saved = Fs.readText(journalPath)
+    if (saved is Ok(savedText)) {
+      for (const line of splitString(savedText, "\n")) {
+        if (Str.startsWith(line, "note ")) {
+          Arrays.push(mutable resumedLines, Str.sliceFrom(line, 5))
+        }
+      }
+    }
+    const resumed = finishJournal(journalPath)
+    if (resumed is Err(message)) {
+      return fail([message])
+    }
+    return Outcome { exitCode: 0, lines: resumedLines }
+  }
   const members = loadMembers(root)
   if (members is Err(message)) {
     return fail([message])
@@ -287,21 +306,74 @@ export function applyVersion(root: string): Outcome uses io, alloc {
       return fail([`cannot write ${path}: ${message}`])
     }
   }
-  // Move them into place, then delete the changesets last
-  for (const #[position, temporary] of Arrays.entries(temporaries)) {
-    const moved = Fs.rename(temporary, paths[position])
-    if (moved is Err(message)) {
-      removeFiles(temporaries)
-      return fail([`cannot replace ${paths[position]}: ${message}`])
-    }
+  // The journal is the commit point. Once it exists, a rerun finishes the work instead of planning again
+  let journal: Array<string> = []
+  for (const path of paths) {
+    Arrays.push(mutable journal, `target ${path}`)
   }
   for (const changeset of changesets.value) {
-    const removed = Fs.removeFile(changeset.file)
-    if (removed is Err(message)) {
-      return fail([`cannot remove ${changeset.file}: ${message}`])
-    }
+    Arrays.push(mutable journal, `remove ${changeset.file}`)
+  }
+  for (const line of lines) {
+    Arrays.push(mutable journal, `note ${line}`)
+  }
+  const journalTemporary = `${journalPath}.tmp`
+  const journalWritten = Fs.writeText(journalTemporary, `${Str.join(journal, "\n")}\n`)
+  if (journalWritten is Err(message)) {
+    removeFiles(temporaries)
+    removeFiles([journalTemporary])
+    return fail([`cannot write ${journalPath}: ${message}`])
+  }
+  const journalMoved = Fs.rename(journalTemporary, journalPath)
+  if (journalMoved is Err(message)) {
+    removeFiles(temporaries)
+    removeFiles([journalTemporary])
+    return fail([`cannot write ${journalPath}: ${message}`])
+  }
+  const finished = finishJournal(journalPath)
+  if (finished is Err(message)) {
+    return fail([message])
   }
   return Outcome { exitCode: 0, lines }
+}
+
+const JOURNAL_NAME = "version.journal"
+
+function finishJournal(journalPath: string): Result<bool, string> uses io, alloc {
+  // Move each written file into place, delete the changesets, then the journal. Every step skips
+  // work that is already done, so a rerun after a failure at any step ends the same way.
+  const text = Fs.readText(journalPath)
+  if (text is Err(message)) {
+    return Err(`cannot read ${journalPath}: ${message}`)
+  }
+  for (const line of splitString(text.value, "\n")) {
+    if (Str.startsWith(line, "target ")) {
+      const path = Str.sliceFrom(line, 7)
+      const temporary = `${path}.changeset-tmp`
+      if (Fs.exists(temporary)) {
+        const moved = Fs.rename(temporary, path)
+        if (moved is Err(message)) {
+          return Err(`cannot replace ${path}: ${message}; run the command again to finish`)
+        }
+      }
+    }
+  }
+  for (const line of splitString(text.value, "\n")) {
+    if (Str.startsWith(line, "remove ")) {
+      const file = Str.sliceFrom(line, 7)
+      if (Fs.exists(file)) {
+        const removed = Fs.removeFile(file)
+        if (removed is Err(message)) {
+          return Err(`cannot remove ${file}: ${message}; run the command again to finish`)
+        }
+      }
+    }
+  }
+  const removedJournal = Fs.removeFile(journalPath)
+  if (removedJournal is Err(message)) {
+    return Err(`cannot remove ${journalPath}: ${message}; run the command again to finish`)
+  }
+  return Ok(true)
 }
 
 export function createTags(root: string): Outcome uses io, alloc {

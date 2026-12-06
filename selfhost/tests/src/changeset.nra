@@ -33,6 +33,7 @@ const CASES = [
   "changelog",
   "command-line",
   "unwritable",
+  "rerun",
   "tag",
   "status",
   "status-moves",
@@ -108,6 +109,8 @@ export function runCase(context: Context, testCase: TestCase): Result<bool, stri
     checkCommandLine(context, scratch, mutable failures)
   } else if (name == "unwritable") {
     checkUnwritable(context, scratch, mutable failures)
+  } else if (name == "rerun") {
+    checkRerun(context, scratch, mutable failures)
   } else if (name == "tag") {
     checkTag(context, scratch, mutable failures)
   } else if (name == "status") {
@@ -761,7 +764,7 @@ function checkVersionLine(
   mutable failures: Array<string>,
 ) uses io, alloc {
   const root = Path.join(scratch.work, "line")
-  writeRoot(root, ["m1", "m2", "m3", "m4"])
+  writeRoot(root, ["m1", "m2", "m3", "m4", "m5"])
   const _first = writeFile(
     Path.join(root, "m1/narra.toml"),
     "# note\n[package]\nname = \"m1\"\nversion = \"0.1.0\" # keep\n\n[fmt]\nversion = \"7.7.7\"\n",
@@ -778,10 +781,14 @@ function checkVersionLine(
     Path.join(root, "m4/narra.toml"),
     "[package]\r\nname = \"m4\"\r\nversion=\"0.1.0\" # 'old'\r\n",
   )
+  const _fifth = writeFile(
+    Path.join(root, "m5/narra.toml"),
+    "[ package ]\nname = \"m5\"\nversion = \"0.1.0\"\n",
+  )
   writeChangeset(
     root,
     "one",
-    "---\n\"m1\": minor\n\"m2\": minor\n\"m3\": minor\n\"m4\": minor\n---\n\nx\n",
+    "---\n\"m1\": minor\n\"m2\": minor\n\"m3\": minor\n\"m4\": minor\n\"m5\": minor\n---\n\nx\n",
   )
   const result = runChangeset(context, root, ["version"])
   checkCode(mutable failures, "version", result, 0)
@@ -808,6 +815,84 @@ function checkVersionLine(
     "double quotes, a quoted comment and CRLF",
     readOrEmpty(Path.join(root, "m4/narra.toml")),
     "[package]\r\nname = \"m4\"\r\nversion=\"0.2.0\" # 'old'\r\n",
+  )
+  checkText(
+    mutable failures,
+    "spaces inside the table header",
+    readOrEmpty(Path.join(root, "m5/narra.toml")),
+    "[ package ]\nname = \"m5\"\nversion = \"0.2.0\"\n",
+  )
+}
+
+function checkRerun(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  // A failure before the commit point changes nothing, so the rerun bumps once
+  const root = copyWorkspace(context, scratch, "rerun")
+  const original = readOrEmpty(Path.join(root, "core/narra.toml"))
+  const _locked = Shell.runScript("chmod a-w \"$1\"", [Path.join(root, ".changeset")])
+  const probe = Fs.writeText(Path.join(root, ".changeset/probe"), "x")
+  if (probe is Ok(_)) {
+    const _removed = Fs.removeFile(Path.join(root, ".changeset/probe"))
+  } else {
+    const failed = runChangeset(context, root, ["version"])
+    checkCode(mutable failures, "a locked .changeset fails", failed, 1)
+    checkText(
+      mutable failures,
+      "no manifest changed before the failure",
+      readOrEmpty(Path.join(root, "core/narra.toml")),
+      original,
+    )
+    check(
+      mutable failures,
+      "no temporary file is left",
+      !Fs.exists(Path.join(root, "core/narra.toml.changeset-tmp")),
+    )
+  }
+  const _unlocked = Shell.runScript("chmod u+w \"$1\"", [Path.join(root, ".changeset")])
+  const first = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "the rerun succeeds", first, 0)
+  const bumped = readOrEmpty(Path.join(root, "core/narra.toml"))
+  check(mutable failures, "the version changed", bumped != original)
+  check(mutable failures, "the changesets are gone", Arrays.length(listChangesetFiles(root)) == 0)
+  const second = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "a second run succeeds", second, 0)
+  checkText(
+    mutable failures,
+    "a second run bumps nothing",
+    readOrEmpty(Path.join(root, "core/narra.toml")),
+    bumped,
+  )
+  // A failure after the commit point: a journal and a written file are left, the changesets stay
+  const resumed = copyWorkspace(context, scratch, "resume")
+  const planned = Path.join(resumed, "core/narra.toml")
+  const _temporary = writeFile(
+    `${planned}.changeset-tmp`,
+    "[package]\nname = \"core\"\nversion = \"9.9.9\"\n",
+  )
+  const _journal = writeFile(
+    Path.join(resumed, ".changeset/version.journal"),
+    `target ${planned}\nremove ${Path.join(resumed, ".changeset/one.md")}\nremove ${Path.join(resumed, ".changeset/two.md")}\n`,
+  )
+  const finished = runChangeset(context, resumed, ["version"])
+  checkCode(mutable failures, "a journal is finished", finished, 0)
+  checkText(
+    mutable failures,
+    "the planned file is moved into place",
+    readOrEmpty(planned),
+    "[package]\nname = \"core\"\nversion = \"9.9.9\"\n",
+  )
+  check(
+    mutable failures,
+    "the changesets are removed",
+    Arrays.length(listChangesetFiles(resumed)) == 0,
+  )
+  check(
+    mutable failures,
+    "the journal is removed",
+    !Fs.exists(Path.join(resumed, ".changeset/version.journal")),
   )
 }
 

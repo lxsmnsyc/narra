@@ -491,22 +491,35 @@ export function checkPackageFiles(
 
 // Prints the real path of the first argument, a folder, then of each other path; an empty line for
 // a path that cannot be resolved. A link is followed, a folder link through `pwd -P`.
-const REAL_PATHS_SCRIPT = "resolve() { p=\"$1\"; n=0; while [ -L \"$p\" ] && [ $n -lt 40 ]; do l=$(readlink \"$p\"); case \"$l\" in /*) p=\"$l\";; *) p=\"$(dirname \"$p\")/$l\";; esac; n=$((n+1)); done; if [ -d \"$p\" ]; then (cd \"$p\" && pwd -P); else d=$(cd \"$(dirname \"$p\")\" && pwd -P) && printf '%s/%s\\n' \"$d\" \"$(basename \"$p\")\"; fi; }; for p in \"$@\"; do resolve \"$p\" 2>/dev/null || echo; done"
+const REAL_PATHS_SCRIPT = "resolve() { p=\"$1\"; n=0; while [ -L \"$p\" ] && [ $n -lt 40 ]; do l=$(readlink \"$p\"); case \"$l\" in /*) p=\"$l\";; *) p=\"$(dirname \"$p\")/$l\";; esac; n=$((n+1)); done; if [ -d \"$p\" ]; then (cd -P \"$p\" && pwd -P); else d=$(cd -P \"$(dirname \"$p\")\" && pwd -P) && printf '%s/%s\\n' \"$d\" \"$(basename \"$p\")\"; fi; }; for p in \"$@\"; do resolve \"$p\" 2>/dev/null || echo; done"
 
-function findEscapingLink(directory: string, relatives: Array<string>): string uses io, alloc {
-  // The first path whose real path, after following symbolic links, is outside the real folder, or
-  // "". Where the real paths cannot be read (no `sh`), the lexical check stands alone.
+export function findRealPaths(
+  directory: string,
+  relatives: Array<string>,
+): Array<string> uses io, alloc {
+  // The real path of `directory`, then of each relative path, or an empty array where the real
+  // paths cannot be read (no `sh`).
   let arguments: Array<string> = ["-c", REAL_PATHS_SCRIPT, "sh", directory]
   for (const relative of Arrays.values(relatives)) {
     Arrays.push(mutable arguments, joinPath(directory, relative))
   }
   const ran = Process.run("sh", arguments)
   if (ran is Err(_)) {
-    return ""
+    return []
   }
   const #[code, standardOutput, _] = ran.value
   const lines = splitString(standardOutput, "\n")
   if (code != 0 || Arrays.length(lines) < Arrays.length(relatives) + 1 || lines[0] == "") {
+    return []
+  }
+  return lines
+}
+
+function findEscapingLink(directory: string, relatives: Array<string>): string uses io, alloc {
+  // The first path whose real path, after following symbolic links, is outside the real folder, or
+  // "". Where the real paths cannot be read, the lexical check stands alone.
+  const lines = findRealPaths(directory, relatives)
+  if (Arrays.length(lines) == 0) {
     return ""
   }
   const root = lines[0]

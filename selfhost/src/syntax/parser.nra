@@ -575,9 +575,11 @@ function isOk(parser: Parser): bool {
   return parser.failed is None
 }
 
-function failNesting(mutable parser: Parser) {
-  failHere(
+function failNesting(mutable parser: Parser, startIndex: int) {
+  const pos = getPos(parser.tokens[startIndex])
+  failAt(
     mutable parser,
+    pos,
     "E0048",
     `this code is nested or chained too deeply: at most ${Int.toString(MAX_DEPTH / NEST_COST)} levels of nesting or ${Int.toString(MAX_DEPTH / LINK_COST)} links of a chain, fewer when both occur; split it into smaller parts`,
   )
@@ -586,26 +588,28 @@ function failNesting(mutable parser: Parser) {
 function enterNode(mutable parser: Parser, cost: int): int {
   parser.depth += cost
   if (parser.depth > MAX_DEPTH && isOk(parser)) {
-    failNesting(mutable parser)
+    const index = parser.index
+    failNesting(mutable parser, index)
   }
   const outerHeight = parser.height
   parser.height = 0
   return outerHeight
 }
 
-function leaveNode(mutable parser: Parser, outerHeight: int, cost: int) {
+function leaveNode(mutable parser: Parser, outerHeight: int, cost: int, startIndex: int) {
   parser.depth -= cost
   const height = parser.height + cost
   parser.height = height > outerHeight ? height : outerHeight
   if (parser.height > MAX_DEPTH && isOk(parser)) {
-    failNesting(mutable parser)
+    failNesting(mutable parser, startIndex)
   }
 }
 
 function growHeight(mutable parser: Parser) {
   parser.height += LINK_COST
   if (parser.height > MAX_DEPTH && isOk(parser)) {
-    failNesting(mutable parser)
+    const index = parser.index
+    failNesting(mutable parser, index)
   }
 }
 
@@ -1697,15 +1701,15 @@ function isRequiresWord(token: Token): bool {
 }
 
 function parseType(mutable parser: Parser): TypeExpr {
+  const startIndex = parser.index
   const outerHeight = enterNode(mutable parser, NEST_COST)
   if (!isOk(parser)) {
-    leaveNode(mutable parser, outerHeight, NEST_COST)
+    leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
     return createDummyType()
   }
-  const startIndex = parser.index
   const type = parseTypeBody(mutable parser)
   noteType(mutable parser, startIndex, type)
-  leaveNode(mutable parser, outerHeight, NEST_COST)
+  leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
   return type
 }
 
@@ -3009,17 +3013,17 @@ function parseCStyleFor(
 }
 
 function parseStmt(mutable parser: Parser): Stmt {
+  const startIndex = parser.index
   const outerHeight = enterNode(mutable parser, NEST_COST)
   if (!isOk(parser)) {
-    leaveNode(mutable parser, outerHeight, NEST_COST)
+    leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
     return Stmt.BlockStmt(createDummyBlock())
   }
-  const startIndex = parser.index
   const statement = parseStmtBody(mutable parser)
   if (parser.collector.enabled) {
     noteKey(mutable parser, getPosKey("s", getStmtPos(statement)), startIndex)
   }
-  leaveNode(mutable parser, outerHeight, NEST_COST)
+  leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
   return statement
 }
 
@@ -3303,17 +3307,17 @@ function parseStmtBody(mutable parser: Parser): Stmt {
 }
 
 function parseIf(mutable parser: Parser, cost: int): Stmt {
+  const startIndex = parser.index
   const outerHeight = enterNode(mutable parser, cost)
   if (!isOk(parser)) {
-    leaveNode(mutable parser, outerHeight, cost)
+    leaveNode(mutable parser, outerHeight, cost, startIndex)
     return Stmt.BlockStmt(createDummyBlock())
   }
-  const startIndex = parser.index
   const statement = parseIfBody(mutable parser)
   if (parser.collector.enabled) {
     noteKey(mutable parser, getPosKey("s", getStmtPos(statement)), startIndex)
   }
-  leaveNode(mutable parser, outerHeight, cost)
+  leaveNode(mutable parser, outerHeight, cost, startIndex)
   return statement
 }
 
@@ -3343,15 +3347,15 @@ function parseIfBody(mutable parser: Parser): Stmt {
 // ---- Expressions
 
 function parseExpr(mutable parser: Parser): Expr {
+  const startIndex = parser.index
   const outerHeight = enterNode(mutable parser, NEST_COST)
   if (!isOk(parser)) {
-    leaveNode(mutable parser, outerHeight, NEST_COST)
+    leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
     return createDummyExpr()
   }
-  const startIndex = parser.index
   const expression = parseExprBody(mutable parser)
   noteExpr(mutable parser, startIndex, expression)
-  leaveNode(mutable parser, outerHeight, NEST_COST)
+  leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
   return expression
 }
 
@@ -3599,13 +3603,14 @@ function parseUnary(mutable parser: Parser): Expr {
   ) {
     return parseUnaryBody(mutable parser)
   }
+  const startIndex = parser.index
   const outerHeight = enterNode(mutable parser, NEST_COST)
   if (!isOk(parser)) {
-    leaveNode(mutable parser, outerHeight, NEST_COST)
+    leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
     return createDummyExpr()
   }
   const expression = parseUnaryBody(mutable parser)
-  leaveNode(mutable parser, outerHeight, NEST_COST)
+  leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
   return expression
 }
 
@@ -4711,13 +4716,14 @@ function parseMatch(mutable parser: Parser): Expr {
 // ---- Patterns
 
 function parsePattern(mutable parser: Parser): Pattern {
+  const startIndex = parser.index
   const outerHeight = enterNode(mutable parser, NEST_COST)
   if (!isOk(parser)) {
-    leaveNode(mutable parser, outerHeight, NEST_COST)
+    leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
     return createDummyPattern()
   }
   const pattern = parsePatternAlternatives(mutable parser)
-  leaveNode(mutable parser, outerHeight, NEST_COST)
+  leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
   return pattern
 }
 

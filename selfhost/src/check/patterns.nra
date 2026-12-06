@@ -795,12 +795,14 @@ function describeLiteral(literal: Expr): string uses alloc {
 struct FlatPattern {
   tokens: Array<string>
   ends: Array<int>
+  types: Array<Type>
   hasWildcard: bool
   isFlat: bool
 }
 
-function pushToken(mutable flat: FlatPattern, token: string) uses alloc {
+function pushToken(mutable flat: FlatPattern, token: string, type: Type) uses alloc {
   Arrays.push(mutable flat.tokens, token)
+  Arrays.push(mutable flat.types, type)
   const end = Arrays.length(flat.tokens)
   Arrays.push(mutable flat.ends, end)
 }
@@ -835,7 +837,7 @@ function flattenPattern(
     return
   }
   const start = Arrays.length(flat.tokens)
-  pushToken(mutable flat, "_")
+  pushToken(mutable flat, "_", type)
   if (isWild(checker, pattern)) {
     flat.hasWildcard = true
   } else if (pattern is Pattern.PatLit(_, _, literal)) {
@@ -900,7 +902,7 @@ function flattenPattern(
 }
 
 function createFlatPattern(checker: Checker, pattern: Pattern, type: Type): FlatPattern uses alloc {
-  let flat = FlatPattern { tokens: [], ends: [], hasWildcard: false, isFlat: true }
+  let flat = FlatPattern { tokens: [], ends: [], types: [], hasWildcard: false, isFlat: true }
   flattenPattern(checker, pattern, type, mutable flat)
   return copy(flat)
 }
@@ -911,17 +913,46 @@ function createFlatPattern(checker: Checker, pattern: Pattern, type: Type): Flat
 // first arm that cannot be flattened (an array pattern, for example); the
 // trie then says nothing.
 export struct ArmTrie {
-  edges: Map<string, int>
+  edges: Map<int, int>
+  // The nodes after which an arm has only wildcards left: such an arm matches whatever follows.
+  wildTails: Map<int, bool>
+  tokenIds: Map<string, int>
+  tokenCount: int
   nodeCount: int
   isComplete: bool
 }
 
+// Ids of the tokens every trie knows: a wildcard and the end of an arm.
+const WILDCARD_ID = 0
+const END_ID = 1
+const EDGE_STRIDE = 33554432
+
 export function createArmTrie(): ArmTrie uses alloc {
-  return ArmTrie { edges: Map {}, nodeCount: 1, isComplete: true }
+  let tokenIds: Map<string, int> = Map {}
+  tokenIds["_"] = WILDCARD_ID
+  tokenIds["$"] = END_ID
+  return ArmTrie {
+    edges: Map {},
+    wildTails: Map {},
+    tokenIds: tokenIds,
+    tokenCount: 2,
+    nodeCount: 1,
+    isComplete: true,
+  }
 }
 
-function addEdge(mutable trie: ArmTrie, node: int, token: string): int uses alloc {
-  const key = `${Int.toString(node)}|${token}`
+function internToken(mutable trie: ArmTrie, token: string): int uses alloc {
+  if (trie.tokenIds[token] is Some(id)) {
+    return id
+  }
+  const id = trie.tokenCount
+  trie.tokenCount += 1
+  trie.tokenIds[token] = id
+  return id
+}
+
+function addEdge(mutable trie: ArmTrie, node: int, tokenId: int): int uses alloc {
+  const key = node * EDGE_STRIDE + tokenId
   if (trie.edges[key] is Some(child)) {
     return child
   }
@@ -951,46 +982,209 @@ export function noteArm(
     trie.isComplete = false
     return
   }
-  let node = 0
-  for (const token of Arrays.values(flat.tokens)) {
-    node = addEdge(mutable trie, node, token)
+  let tailStart = Arrays.length(flat.tokens)
+  while (tailStart > 0 && flat.tokens[tailStart - 1] == "_") {
+    tailStart -= 1
   }
-  addEdge(mutable trie, node, "$")
+  let node = 0
+  for (const index of Ranges.between(0, Arrays.length(flat.tokens))) {
+    if (index >= tailStart) {
+      trie.wildTails[node] = true
+    }
+    const tokenId = internToken(mutable trie, flat.tokens[index])
+    node = addEdge(mutable trie, node, tokenId)
+  }
+  trie.wildTails[node] = true
+  addEdge(mutable trie, node, END_ID)
 }
 
-// Whether an arm of the trie matches every value of the flattened pattern.
+// A walk down the trie that is still to continue at a position of the query:
+// an earlier wildcard skips the subtree of the query node it meets, so the walks
+// that took it wait until the query reaches the end of that subtree.
+struct TrieWalk {
+  node: int
+  resume: int
+}
+
+function findTokenId(trie: ArmTrie, token: string): int uses alloc {
+  if (trie.tokenIds[token] is Some(id)) {
+    return id
+  }
+  return -1
+}
+
+function findEdge(trie: ArmTrie, node: int, tokenId: int): int uses alloc {
+  if (tokenId < 0) {
+    return -1
+  }
+  if (trie.edges[node * EDGE_STRIDE + tokenId] is Some(child)) {
+    return child
+  }
+  return -1
+}
+
+function describeConstructorToken(
+  checker: Checker,
+  type: Type,
+  constructorIndex: int,
+): string uses alloc {
+  if (type is Type.TEnum(_)) {
+    return `C${Int.toString(constructorIndex)}`
+  }
+  if (type == Type.TBool) {
+    return `b${Int.toString(constructorIndex)}`
+  }
+  if (type is Type.TStruct(structIndex)) {
+    return `S${Int.toString(Arrays.length(checker.structs[structIndex].fields))}`
+  }
+  return ""
+}
+
+// The query with the wildcard at position replaced by one constructor and a
+// wildcard for each of its arguments.
+function expandWildcard(
+  checker: Checker,
+  flat: FlatPattern,
+  position: int,
+  constructorIndex: int,
+): FlatPattern uses alloc {
+  const type = flat.types[position]
+  const argumentTypes = listConstructorTypes(checker, type, constructorIndex)
+  const argumentCount = Arrays.length(argumentTypes)
+  let expanded = FlatPattern { tokens: [], ends: [], types: [], hasWildcard: true, isFlat: true }
+  for (const index of Ranges.between(0, Arrays.length(flat.tokens))) {
+    if (index == position) {
+      pushToken(mutable expanded, describeConstructorToken(checker, type, constructorIndex), type)
+      expanded.ends[index] = position + 1 + argumentCount
+      for (const argumentIndex of Ranges.between(0, argumentCount)) {
+        pushToken(mutable expanded, "_", argumentTypes[argumentIndex])
+      }
+    } else {
+      pushToken(mutable expanded, flat.tokens[index], flat.types[index])
+      if (flat.ends[index] > position) {
+        expanded.ends[Arrays.length(expanded.tokens) - 1] = flat.ends[index] + argumentCount
+      } else {
+        expanded.ends[Arrays.length(expanded.tokens) - 1] = flat.ends[index]
+      }
+    }
+  }
+  return copy(expanded)
+}
+
+// Whether the arms of the trie together match every value of the flattened
+// pattern. A wildcard of the pattern over an enum, a bool or a struct is split
+// by the constructors that some walk can continue with; the constructors that
+// no walk has an edge for are checked once, through the wildcard edges alone.
+// Each step is charged to the budget: the splits can multiply like the rows of a matrix.
 function isCovered(
+  checker: Checker,
   trie: ArmTrie,
   flat: FlatPattern,
-  startNode: int,
-  startIndex: int,
+  startWalks: Array<TrieWalk>,
+  startPosition: int,
   mutable budget: CaseBudget,
 ): bool uses alloc {
-  let node = startNode
-  let index = startIndex
+  let walks = copy(startWalks)
+  let position = startPosition
   const count = Arrays.length(flat.tokens)
-  while (!budget.exhausted) {
-    budget.work -= 1
-    if (budget.work < 0) {
-      budget.exhausted = true
+  while (position < count) {
+    if (Arrays.length(walks) == 0 || budget.exhausted) {
+      return false
     }
-    if (index == count) {
-      return trie.edges[`${Int.toString(node)}|$`] is Some(_)
+    if (!spendWork(mutable budget, Arrays.length(walks), 1)) {
+      return false
     }
-    // An earlier wildcard here matches the whole subtree.
-    if (trie.edges[`${Int.toString(node)}|_`] is Some(child)) {
-      if (isCovered(trie, flat, child, flat.ends[index], mutable budget)) {
+    const token = flat.tokens[position]
+    const tokenId = findTokenId(trie, token)
+    let constructorIds: Array<int> = []
+    if (token == "_") {
+      const type = flat.types[position]
+      for (const constructorIndex of Ranges.between(0, countConstructors(checker, type))) {
+        Arrays.push(
+          mutable constructorIds,
+          findTokenId(trie, describeConstructorToken(checker, type, constructorIndex)),
+        )
+      }
+    }
+    let present: Array<bool> = []
+    for (const _constructor of Arrays.values(constructorIds)) {
+      Arrays.push(mutable present, false)
+    }
+    let anyPresent = false
+    let next: Array<TrieWalk> = []
+    for (const walk of Arrays.values(walks)) {
+      if (walk.resume != position) {
+        Arrays.push(mutable next, walk)
+        continue
+      }
+      // An arm with only wildcards left covers the rest of the query.
+      if (trie.wildTails[walk.node] is Some(_)) {
+        return true
+      }
+      const wildcardChild = findEdge(trie, walk.node, WILDCARD_ID)
+      if (wildcardChild >= 0) {
+        Arrays.push(mutable next, TrieWalk { node: wildcardChild, resume: flat.ends[position] })
+      }
+      if (token != "_") {
+        const child = findEdge(trie, walk.node, tokenId)
+        if (child >= 0) {
+          Arrays.push(mutable next, TrieWalk { node: child, resume: position + 1 })
+        }
+      } else {
+        for (const constructorIndex of Ranges.between(0, Arrays.length(constructorIds))) {
+          if (findEdge(trie, walk.node, constructorIds[constructorIndex]) >= 0) {
+            present[constructorIndex] = true
+            anyPresent = true
+          }
+        }
+      }
+    }
+    if (anyPresent) {
+      let missingCount = 0
+      for (const constructorIndex of Ranges.between(0, Arrays.length(constructorIds))) {
+        if (!present[constructorIndex]) {
+          missingCount += 1
+          continue
+        }
+        const argumentCount = Arrays.length(
+          listConstructorTypes(checker, flat.types[position], constructorIndex),
+        )
+        let expandedWalks: Array<TrieWalk> = []
+        for (const walk of Arrays.values(walks)) {
+          if (walk.resume != position) {
+            Arrays.push(mutable expandedWalks, TrieWalk {
+              node: walk.node,
+              resume: walk.resume + argumentCount,
+            })
+            continue
+          }
+          const wildcardChild = findEdge(trie, walk.node, WILDCARD_ID)
+          if (wildcardChild >= 0) {
+            Arrays.push(mutable expandedWalks, TrieWalk {
+              node: wildcardChild,
+              resume: position + 1 + argumentCount,
+            })
+          }
+          const child = findEdge(trie, walk.node, constructorIds[constructorIndex])
+          if (child >= 0) {
+            Arrays.push(mutable expandedWalks, TrieWalk { node: child, resume: position + 1 })
+          }
+        }
+        const expanded = expandWildcard(checker, flat, position, constructorIndex)
+        if (!isCovered(checker, trie, expanded, expandedWalks, position + 1, mutable budget)) {
+          return false
+        }
+      }
+      if (missingCount == 0) {
         return true
       }
     }
-    if (flat.tokens[index] == "_") {
-      return false
-    }
-    if (trie.edges[`${Int.toString(node)}|${flat.tokens[index]}`] is Some(child)) {
-      node = child
-      index += 1
-    } else {
-      return false
+    walks = copy(next)
+    position += 1
+  }
+  for (const walk of Arrays.values(walks)) {
+    if (findEdge(trie, walk.node, END_ID) >= 0) {
+      return true
     }
   }
   return false
@@ -1000,19 +1194,25 @@ export function isUsefulArm(
   checker: Checker,
   trie: ArmTrie,
   rows: Array<Array<Pattern>>,
+  extraRows: Array<Array<Pattern>>,
   pattern: Pattern,
   type: Type,
   mutable budget: CaseBudget,
 ): bool uses alloc {
+  // A spent budget counts every arm as useful, like isUseful.
+  if (budget.exhausted) {
+    return true
+  }
   if (trie.isComplete) {
     const flat = createFlatPattern(checker, pattern, type)
-    // Only an arm without wildcards is a single value to look up.
-    if (flat.isFlat && !flat.hasWildcard) {
-      // A spent budget ends the walk uncovered, so the arm counts as useful, like isUseful.
-      return !isCovered(trie, flat, 0, 0, mutable budget)
+    if (flat.isFlat) {
+      return !isCovered(checker, trie, flat, [TrieWalk { node: 0, resume: 0 }], 0, mutable budget)
     }
   }
-  return isUseful(checker, rows, [pattern], [type], mutable budget)
+  if (Arrays.length(extraRows) == 0) {
+    return isUseful(checker, rows, [pattern], [type], mutable budget)
+  }
+  return isUseful(checker, joinItems(rows, extraRows), [pattern], [type], mutable budget)
 }
 
 export function isUseful(

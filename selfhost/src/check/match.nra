@@ -50,8 +50,8 @@ import {
   bindPatternLocals,
   isIrrefutable,
   findMissingCases,
-  isUseful,
   isUsefulArm,
+  ArmTrie,
   createArmTrie,
   noteArm,
   CaseBudget,
@@ -795,6 +795,7 @@ export function checkIs<W: Walker>(
 
 function reportCoveredAlternatives(
   mutable checker: Checker,
+  mutable trie: ArmTrie,
   rows: Array<Array<Pattern>>,
   pattern: Pattern,
   subjectType: Type,
@@ -802,12 +803,9 @@ function reportCoveredAlternatives(
 ) uses alloc {
   // Each alternative is tested against the earlier arms and the alternatives before it.
   if (pattern is Pattern.PatOr(_, _, alternatives)) {
-    let covered: Array<Array<Pattern>> = []
-    for (const row of Arrays.values(rows)) {
-      Arrays.push(mutable covered, row)
-    }
+    let previous: Array<Array<Pattern>> = []
     for (const alternative of Arrays.values(alternatives)) {
-      if (!isUseful(checker, covered, [alternative], [subjectType], mutable budget)) {
+      if (!isUsefulArm(checker, trie, rows, previous, alternative, subjectType, mutable budget)) {
         reportError(
           mutable checker,
           getPatternPos(alternative),
@@ -815,7 +813,8 @@ function reportCoveredAlternatives(
           "this alternative is unreachable: the arms and alternatives before it already match every value it matches",
         )
       }
-      Arrays.push(mutable covered, [alternative])
+      noteArm(checker, mutable trie, alternative, subjectType)
+      Arrays.push(mutable previous, [alternative])
     }
   }
 }
@@ -875,7 +874,14 @@ export function checkMatch<W: Walker>(
       const guardType = checkExpression(mutable checker, walker, guard, Some(Type.TBool))
       expectType(mutable checker, getExpressionPos(guard), Some(Type.TBool), guardType)
     } else if (judgesArms) {
-      reportCoveredAlternatives(mutable checker, rows, arm.pattern, subjectType, mutable budget)
+      reportCoveredAlternatives(
+        mutable checker,
+        mutable trie,
+        rows,
+        arm.pattern,
+        subjectType,
+        mutable budget,
+      )
       Arrays.push(mutable rows, [arm.pattern])
       noteArm(checker, mutable trie, arm.pattern, subjectType)
     }

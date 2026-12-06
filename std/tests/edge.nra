@@ -1,0 +1,192 @@
+// Edge results of std: one test for each place where a documented result used to break at an
+// extreme input. The std-tests suite runs this file with `narrac test` and wants every test to pass.
+import * as Arrays from "std/array"
+import * as Float from "std/float"
+import * as Int from "std/int"
+import * as Json from "std/json"
+import { Value } from "std/shape"
+import * as Regexes from "std/regex"
+import * as Semver from "std/semver"
+import { Version } from "std/semver"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Property from "std/test/property"
+import * as Url from "std/url"
+
+const SMALLEST = -9223372036854775807 - 1
+const LARGEST = 9223372036854775807
+const LAZY_REPEAT = Regexes.checked("(?:.*?)*")
+const LAZY_THEN_B = Regexes.checked("(?:a*?)+b")
+
+test "divmod and floorDiv give None when the quotient does not fit" {
+  Test.eq(Int.divmod(SMALLEST, -1), None)
+  Test.eq(Int.floorDiv(SMALLEST, -1), None)
+  Test.eq(Int.divmod(SMALLEST, 1), Some(#[SMALLEST, 0]))
+  Test.eq(Int.floorDiv(SMALLEST, 1), Some(SMALLEST))
+  Test.eq(Int.divmod(-7, 2), Some(#[-3, -1]))
+  Test.eq(Int.floorDiv(-7, 2), Some(-4))
+  Test.eq(Int.divmod(LARGEST, -1), Some(#[-LARGEST, 0]))
+}
+
+test "Property.float stays inside very wide bounds and spreads over them" {
+  const wide = Property.search(
+    (draw) => Property.float(draw, -1.0e308, 1.0e308),
+    (value) => value >= -1.0e308 && value < 1.0e308 && value != -1.0e308,
+    rounds: 300,
+  )
+  Test.eq(wide is None, true)
+  const narrow = Property.search(
+    (draw) => Property.float(draw, 1.0, 1.0000000000000002),
+    (value) => value >= 1.0 && value < 1.0000000000000002,
+    rounds: 300,
+  )
+  Test.eq(narrow is None, true)
+}
+
+test "sort puts NaN last and keeps both zeros in their order" {
+  const nan = 0.0 / 0.0
+  let items = [3.0, nan, 1.0, nan, 2.0, -0.0, 0.0, -1.0, nan, 0.5]
+  Arrays.sort(mutable items)
+  Test.eq(Float.toString(items[0]), "-1.0")
+  Test.eq(Float.toString(items[1]), "-0.0")
+  Test.eq(Float.toString(items[2]), "0.0")
+  Test.eq(Float.toString(items[3]), "0.5")
+  Test.eq(Float.toString(items[6]), "3.0")
+  Test.eq(Float.toString(items[7]), "nan")
+  Test.eq(Float.toString(items[9]), "nan")
+}
+
+test "resolve gives a URL that reads back as itself" {
+  if (Url.parse("x:/a/b") is Ok(baseUrl)) {
+    if (Url.parse("..//") is Ok(referenceUrl)) {
+      if (Url.resolve(baseUrl, referenceUrl) is Ok(resolved)) {
+        Test.eq(resolved.path, "//")
+        Test.eq(resolved.host, None)
+        const text = Url.toString(resolved)
+        Test.eq(text, "x:/.//")
+        if (Url.parse(text) is Ok(again)) {
+          Test.eq(Url.toString(again), text)
+          Test.eq(again.path, resolved.path)
+          Test.eq(again.host, resolved.host)
+        } else {
+          Test.eq(text, "a URL that parses")
+        }
+        return
+      }
+    }
+  }
+  Test.eq("the URLs", "resolved")
+}
+
+test "bump panics at the largest number" {
+  const largest = Version {
+    major: LARGEST,
+    minor: LARGEST,
+    patch: LARGEST,
+    prerelease: [],
+    build: [],
+  }
+  Test.panicsWith(
+    () => {
+      Semver.bump(largest, Semver.Part.Major)
+    },
+    "Semver.bump: the version number is already the largest int",
+  )
+  Test.panicsWith(
+    () => {
+      Semver.bump(largest, Semver.Part.Patch)
+    },
+    "Semver.bump: the version number is already the largest int",
+  )
+  const below = Version {
+    major: LARGEST - 1,
+    minor: 0,
+    patch: 0,
+    prerelease: [],
+    build: [],
+  }
+  Test.eq(Semver.toString(Semver.bump(below, Semver.Part.Major)), "9223372036854775807.0.0")
+}
+
+test "Float.toString writes exponent forms that read back" {
+  const values = [1.0e21, 5.0e-324, 1.5e300, -2.5e-10, 1.7976931348623157e308]
+  for (const value of Arrays.values(values)) {
+    const text = Float.toString(value)
+    Test.eq(Str.contains(text, "e"), true)
+    if (Float.parse(text) is Ok(again)) {
+      Test.eq(again, value)
+    } else {
+      Test.eq(text, "a number that parses")
+    }
+  }
+  Test.eq(Float.toString(1.0e21), "1e+21")
+  Test.eq(Float.toString(5.0e-324), "5e-324")
+  Test.eq(Float.toString(100.0), "100.0")
+  Test.eq(Float.toString(0.000001), "0.000001")
+}
+
+test "the round seed of a search stays positive past the largest int" {
+  for (const start of Arrays.values([LARGEST, LARGEST - 1, LARGEST - 7, LARGEST - 19])) {
+    const failure = Property.search(
+      (draw) => Property.int(draw, 0, 3),
+      (value) => value != 2,
+      rounds: 40,
+      seed: start,
+    )
+    if (failure is Some(found)) {
+      Test.eq(found.seed > 0, true)
+      const again = Property.search(
+        (draw) => Property.int(draw, 0, 3),
+        (value) => value != 2,
+        rounds: 1,
+        seed: found.seed,
+      )
+      Test.eq(again is Some(_), true)
+    } else {
+      Test.eq("a failure", "none")
+    }
+  }
+}
+
+test "JSON refuses a number too large for a Float and keeps negative zero" {
+  Test.eq(Json.parse("1e999") is Err(_), true)
+  Test.eq(Json.parse("-1e999") is Err(_), true)
+  Test.eq(Json.parse("[1e400]") is Err(_), true)
+  if (Json.parse("-0") is Ok(Value.Float(number))) {
+    Test.eq(Float.toString(number), "-0.0")
+  } else {
+    Test.eq("-0", "a Float")
+  }
+  Test.eq(Json.stringify(Value.Float(-0.0)), "-0.0")
+  Test.eq(Json.stringify(Value.Int(0)), "0")
+  if (Json.parse("-5") is Ok(Value.Int(whole))) {
+    Test.eq(whole, -5)
+  } else {
+    Test.eq("-5", "an Int")
+  }
+}
+
+test "a lazy loop in a repeat tries another pass before the repeat ends" {
+  if (Regexes.find(LAZY_REPEAT, "aa") is Some(found)) {
+    Test.eq(found.start, 0)
+    Test.eq(found.end, 2)
+  } else {
+    Test.eq("a match", "none")
+  }
+  Test.eq(Regexes.matches(LAZY_THEN_B, "aaab"), true)
+}
+
+test "a regex escape for a lone surrogate is a compile error" {
+  Test.eq(Regexes.compile("\\u{d800}") is Err(_), true)
+  Test.eq(Regexes.compile("\\ud800") is Err(_), true)
+  Test.eq(Regexes.compile("[\\udc00]") is Err(_), true)
+  Test.eq(Regexes.compile("\\ud83d\\ude00") is Ok(_), true)
+  Test.eq(Regexes.compile("\\u{1f600}") is Ok(_), true)
+}
+
+test "padStart and padEnd keep their documented results" {
+  Test.eq(Str.padStart("a", 4, 'x'), "xxxa")
+  Test.eq(Str.padEnd("a", 4, 'x'), "axxx")
+  Test.eq(Str.padStart("abc", 2, 'x'), "abc")
+  Test.eq(Str.padStart("a", 3, 'é'), "éa")
+}

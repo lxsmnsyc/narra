@@ -80,7 +80,7 @@ Effects: none.
 export function bump(version: Version, part: Part): Version uses alloc
 ```
 
-Returns the version with one part raised by one. The parts below it become 0, and the prerelease and build metadata are dropped.
+Returns the version with one part raised by one. The parts below it become 0, and the prerelease and build metadata are dropped. Panics when the part is already the largest `int`, because the next number does not fit.
 
 Effects: `alloc`.
 

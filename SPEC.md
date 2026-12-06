@@ -988,6 +988,7 @@ const text = Label.label(price)
 ### Strings
 
 - `string` holds valid UTF-8. Functions that build a string from bytes return `Result` and fail on invalid UTF-8.
+- Text that enters from the operating system is valid UTF-8 too. File contents, standard input and folder names (`Fs.list`) are an `Err` when they are not, because the program may write them back. Command-line arguments (the `args` of `run`, `Env.args`), environment variables, the working folder, process output and error messages come as they are, with each byte that is not valid UTF-8 replaced by U+FFFD.
 - **Positions are byte offsets of type `ByteIndex`**, starting at 0. `ByteIndex` is declared as `export opaque distinct type ByteIndex = u64`, so only `std/string` can create one.
 - **Positions come from the string.** `Str.indexOf`, `Str.find` and iterators return `ByteIndex` values that always fall on a character boundary.
 - **Slices share memory.** `Str.slice` and `Arrays.slice` return a view into the original buffer, with no copy. The view keeps the whole buffer alive. Use `copy(...)` (section 6, Copies on shared values) to keep a small part of a large buffer without keeping the rest.

@@ -37,7 +37,7 @@ const HEX_DIGITS = "0123456789ABCDEF"
 /// Splits a URL or a relative reference into its parts. The result is an `Err` for a space or a
 /// control character, a `%` that is not followed by two hex digits, a port that is not a number
 /// from 0 to 65535, an unclosed `[` in the host, a `:` in a host without brackets, and a relative path whose first segment has a
-/// `:`.
+/// `:`. A hostless path that starts with `/.//` is stored without the `/.`.
 export function parse(text: string): Result<Url, string> uses alloc {
   if (checkCharacters(text) is Some(reason)) {
     return Err(reason)
@@ -91,11 +91,16 @@ export function parse(text: string): Result<Url, string> uses alloc {
       port = found.port
     }
   }
+  // Without an authority, `/.` before a path that starts with `//` only keeps that path from reading as an authority; `toString` writes it back.
+  if (host is None && Str.startsWith(rest, "/.//")) {
+    rest = Str.sliceFrom(rest, 2)
+  }
   return Ok(Url { scheme, userInfo, host, port, path: rest, query, fragment })
 }
 
 /// Writes the URL as text: `scheme:`, then `//userinfo@host:port` when it has a host, then the
-/// path, `?query` and `#fragment`.
+/// path, `?query` and `#fragment`. A path that starts with `//` and has no host is written with `/.`
+/// in front, and `parse` drops it again, so the text reads back as the same URL.
 export function toString(url: Url): string uses alloc {
   const builder = Str.builder()
   if (url.scheme is Some(scheme)) {
@@ -113,6 +118,10 @@ export function toString(url: Url): string uses alloc {
       Str.append(mutable builder, ":")
       Str.append(mutable builder, port)
     }
+  }
+  // A path that starts with `//` and has no host gets `/.` first, so it does not read as an authority.
+  if (url.host is None && Str.startsWith(url.path, "//")) {
+    Str.append(mutable builder, "/.")
   }
   Str.append(mutable builder, url.path)
   if (url.query is Some(query)) {

@@ -452,10 +452,10 @@ Fix: write a parameter name after `from`, as in `function first(items: Array<Ite
 #### E0048
 
 ```text
-this code is nested more than %s levels deep; split it into smaller parts
+this code is nested or chained too deeply: at most %s levels of nesting or %s links of a chain, fewer when both occur; split it into smaller parts
 ```
 
-Expressions, statements, patterns and types may nest to a fixed depth, so that every pass of the compiler and the language server stays within its stack. A long chain of operators, `else if` branches, calls or member accesses counts one level for each link.
+Expressions, statements, patterns and types may go only so deep, so that every pass of the compiler and the language server stays within its stack. A level of nesting (a call, a parenthesis, an array, a closure, a block, a pattern or a type inside another) counts two, and each link of a chain of operators, `else if` branches, calls or member accesses counts one. The limit is 1600, so code may nest 800 levels or chain 1600 links, fewer when both occur.
 
 Fix: split the code into smaller parts, for example with local names or helper functions.
 

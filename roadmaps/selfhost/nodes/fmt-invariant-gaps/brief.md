@@ -1,7 +1,7 @@
 ---
 id: fmt-invariant-gaps
 title: "fmt keeps program meaning and every comment position on a second run"
-status: active
+status: done
 priority: must
 type: fix
 story: 

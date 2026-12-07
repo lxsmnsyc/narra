@@ -58,6 +58,8 @@ import {
   findDeclaredLocal,
   declareUnset,
   retainCode,
+  needsRc,
+  TempVar,
 } from "narrac/emit/emitstate"
 import * as Decls from "narrac/emit/emitdecls"
 import * as Maps from "narrac/emit/emitmaps"
@@ -112,6 +114,7 @@ export function emitExpression<W: EmitWalker>(
       }
     }
   }
+  precheckChain(walker, mutable emitter, expression)
   return match (expression) {
     Expr.IntLit(nodeId, _, text) => plain(typedIntegerCode(emitter, nodeId, text))
     Expr.FloatLit(nodeId, _, text) => plain(floatLiteralCode(emitter, nodeId, text))
@@ -193,6 +196,128 @@ export function emitExpression<W: EmitWalker>(
       pos,
       body,
     )
+  }
+}
+
+function isChainLink(expression: Expr): bool {
+  return expression is Expr.BinaryExpr(_, _, _, _, _) ||
+    expression is Expr.FieldExpr(_, _, _, _) ||
+    expression is Expr.IndexExpr(_, _, _, _) ||
+    expression is Expr.CallExpr(_, _, _, _, _)
+}
+
+function isHeldNow(emitter: Emitter, expression: Expr): bool {
+  if (emitter.heldPending > 0) {
+    if (emitter.heldArguments[getExpressionId(expression)] is Some(held)) {
+      return held.text != ""
+    }
+  }
+  return false
+}
+
+function findEmittedChild(
+  emitter: Emitter,
+  expression: Expr,
+): Option<Expr> from expression uses alloc {
+  // The child that the emission of this node always emits first, through emitExpression and
+  // before any code of its own. None when the node takes another path.
+  if (emitter.inAsync) {
+    return None
+  }
+  return match (expression) {
+    Expr.BinaryExpr(_, _, operator, left, _) => {
+      const leftType = copy(underlyingType(emitter, readNodeType(emitter, getExpressionId(left))))
+      if (!isPrimitive(leftType) && (operator == "==" || operator == "!=")) {
+        return None
+      }
+      return Some(left)
+    }
+    Expr.FieldExpr(nodeId, _, target, _) => {
+      const ref = readNodeRef(emitter, nodeId)
+      if (
+        ref is Ref.Const(_) ||
+          ref is Ref.Function(_) ||
+          ref is Ref.Builtin(_) ||
+          ref is Ref.Constructor(_, _)
+      ) {
+        return None
+      }
+      return Some(target)
+    }
+    Expr.IndexExpr(_, _, target, _) => {
+      if (readNodeType(emitter, getExpressionId(target)) is Type.TArray(_)) {
+        return Some(target)
+      }
+      return None
+    }
+    Expr.CallExpr(nodeId, _, callee, _, arguments) => {
+      if (!(readNodeRef(emitter, nodeId) is Ref.Value)) {
+        return None
+      }
+      if (emitter.checker.argumentOrders[nodeId] is Some(_)) {
+        return None
+      }
+      for (const argument of Arrays.values(arguments)) {
+        if (mayWrite(emitter, argument.value)) {
+          return None
+        }
+      }
+      return Some(callee)
+    }
+    _ => None
+  }
+}
+
+// The three nodes closest to the base are emitted by the normal recursion.
+const CHAIN_BASE_LINKS = 3
+
+// A value whose text is longer than this is kept in a temporary, so the text of a long chain
+// does not nest its parentheses without limit.
+const LONG_CODE = 200
+
+function precheckChain<W: EmitWalker>(
+  walker: W,
+  mutable emitter: Emitter,
+  expression: Expr,
+) uses alloc {
+  // A long chain is emitted from its innermost node outwards, and each result is held for its
+  // parent, so the recursion stays shallow and the emitted text does not nest.
+  if (!isChainLink(expression)) {
+    return
+  }
+  let links: Array<Expr> = []
+  let current = expression
+  while (true) {
+    if (findEmittedChild(emitter, current) is Some(next)) {
+      if (!isChainLink(next) || isHeldNow(emitter, next)) {
+        break
+      }
+      Arrays.push(mutable links, next)
+      current = next
+    } else {
+      break
+    }
+  }
+  if (Arrays.length(links) <= CHAIN_BASE_LINKS) {
+    return
+  }
+  for (let position = Arrays.length(links) - 1 - CHAIN_BASE_LINKS; position >= 0; position--) {
+    const link = links[position]
+    const linkType = copy(readNodeType(emitter, getExpressionId(link)))
+    let code = EmitWalker.emitExpression(walker, mutable emitter, link)
+    if (Str.length(code.text) > LONG_CODE && !code.owned && linkType != Type.TVoid) {
+      const name = temp(mutable emitter, linkType, code.text)
+      code = plain(name)
+      if (needsRc(emitter, linkType)) {
+        const retainText = retainCode(emitter, linkType, name)
+        writeLine(mutable emitter, retainText)
+        const top = Arrays.length(emitter.frames) - 1
+        Arrays.push(mutable emitter.frames[top], TempVar { name, tempType: linkType })
+        code = Code { text: name, owned: true }
+      }
+    }
+    emitter.heldArguments[getExpressionId(link)] = code
+    emitter.heldPending++
   }
 }
 
@@ -546,7 +671,11 @@ function emitBinary<W: EmitWalker>(
   // && and || evaluate the right side only when needed.
   if (operator == "&&" || operator == "||") {
     const leftCode = EmitWalker.emitExpression(walker, mutable emitter, left)
-    const result = temp(mutable emitter, Type.TBool, leftCode.text)
+    // The result of a logical left side is its own temporary, so a chain keeps using one.
+    let result = leftCode.text
+    if (!isLogicalTemporary(left, leftCode.text)) {
+      result = temp(mutable emitter, Type.TBool, leftCode.text)
+    }
     if (operator == "&&") {
       writeLine(mutable emitter, `if (${result}) {`)
     } else {
@@ -584,7 +713,45 @@ function emitBinary<W: EmitWalker>(
     }
     return plain(`(lstr_cmp(${leftText}, ${rightText}) ${operator} 0)`)
   }
-  return emitArithmetic(mutable emitter, operator, leftType, leftText, rightText)
+  // The temporary of an arithmetic left side is used once, so the result takes its place.
+  let reuse = ""
+  if (left is Expr.BinaryExpr(_, _, leftOperator, _, _)) {
+    if (isTemporaryName(leftText) && leftOperator != "&&" && leftOperator != "||") {
+      reuse = leftText
+    }
+  }
+  return emitArithmeticInto(mutable emitter, operator, leftType, leftText, rightText, reuse)
+}
+
+function isTemporaryName(text: string): bool uses alloc {
+  let name = text
+  if (Str.startsWith(name, "f->")) {
+    name = Str.sliceFrom(name, 3)
+  }
+  if (!Str.startsWith(name, "t")) {
+    return false
+  }
+  return Int.parse(Str.sliceFrom(name, 1), 10) is Ok(_)
+}
+
+function isLogicalTemporary(left: Expr, text: string): bool uses alloc {
+  if (left is Expr.BinaryExpr(_, _, leftOperator, _, _)) {
+    return (leftOperator == "&&" || leftOperator == "||") && isTemporaryName(text)
+  }
+  return false
+}
+
+function assignTemporary(
+  mutable emitter: Emitter,
+  type: Type,
+  code: string,
+  reuse: string,
+): string uses alloc {
+  if (reuse == "") {
+    return temp(mutable emitter, type, code)
+  }
+  writeLine(mutable emitter, `${reuse} = ${code};`)
+  return reuse
 }
 
 export function emitArithmetic(
@@ -593,6 +760,17 @@ export function emitArithmetic(
   operandType: Type,
   leftText: string,
   rightText: string,
+): Code uses alloc {
+  return emitArithmeticInto(mutable emitter, operator, operandType, leftText, rightText, "")
+}
+
+function emitArithmeticInto(
+  mutable emitter: Emitter,
+  operator: string,
+  operandType: Type,
+  leftText: string,
+  rightText: string,
+  reuse: string,
 ): Code uses alloc {
   if (operandType is Type.TVector(_, _)) {
     return Simd.emitVectorArithmetic(emitter, operator, operandType, leftText, rightText)
@@ -606,13 +784,13 @@ export function emitArithmetic(
     const checked = checkedFunction(operator)
     if (checked != "") {
       const call = `${checked}${suffix}(${leftText}, ${rightText})`
-      return plain(temp(mutable emitter, operandType, call))
+      return plain(assignTemporary(mutable emitter, operandType, call, reuse))
     }
     // Overflow wraps at the type's width in every build.
     const wrapping = wrappingFunction(operator)
     if (wrapping != "") {
       const call = `${wrapping}${suffix}(${leftText}, ${rightText})`
-      return plain(temp(mutable emitter, operandType, call))
+      return plain(assignTemporary(mutable emitter, operandType, call, reuse))
     }
   }
   if (operandType == Type.TF64 && operator == "%") {
@@ -693,6 +871,33 @@ function floatLiteralCode(emitter: Emitter, nodeId: int, text: string): string u
 }
 
 function mayWrite(emitter: Emitter, expression: Expr): bool uses alloc {
+  // The left side of a chain is read in a loop; only the other operands recurse.
+  let current = expression
+  while (true) {
+    match (current) {
+      Expr.FieldExpr(_, _, target, _) => {
+        current = target
+      }
+      Expr.IndexExpr(_, _, target, index) => {
+        if (mayWrite(emitter, index)) {
+          return true
+        }
+        current = target
+      }
+      Expr.BinaryExpr(_, _, _, left, right) => {
+        if (mayWrite(emitter, right)) {
+          return true
+        }
+        current = left
+      }
+      _ => {
+        return mayWriteAt(emitter, current)
+      }
+    }
+  }
+}
+
+function mayWriteAt(emitter: Emitter, expression: Expr): bool uses alloc {
   // Block expressions, matches, calls that run a closure and arrows that write
   // a captured `let` can assign; plain reads, operators, other arrows (their
   // body runs later) and calls with side-effect-free arguments cannot.
@@ -704,11 +909,8 @@ function mayWrite(emitter: Emitter, expression: Expr): bool uses alloc {
       | Expr.BoolLit(_, _, _)
       | Expr.Ident(_, _, _) => false
     Expr.TemplateLit(_, _, parts) => anyMayWrite(emitter, parts)
-    Expr.FieldExpr(_, _, target, _) => mayWrite(emitter, target)
     Expr.IsExpr(_, _, subject, _) => mayWrite(emitter, subject)
-    Expr.IndexExpr(_, _, target, index) => mayWrite(emitter, target) || mayWrite(emitter, index)
     Expr.UnaryExpr(_, _, _, operand) => mayWrite(emitter, operand)
-    Expr.BinaryExpr(_, _, _, left, right) => mayWrite(emitter, left) || mayWrite(emitter, right)
     Expr.ArrayLit(_, _, elements, _) => anyMayWrite(emitter, elements)
     Expr.MapLit(_, _, _, keys, values) => anyMayWrite(emitter, keys) || anyMayWrite(emitter, values)
     Expr.StructLit(_, _, _, _, fields, spread) => structMayWrite(emitter, fields, spread)
@@ -1397,19 +1599,42 @@ export function emitLvaluePointer<W: EmitWalker>(
   mutable emitter: Emitter,
   expression: Expr,
 ): string uses alloc {
-  // Arrays on the path are made unique first by `_at`.
-  return match (expression) {
-    Expr.Ident(nodeId, _, _) => identPointer(mutable emitter, nodeId)
-    Expr.FieldExpr(_, _, target, name) => fieldPointer(walker, mutable emitter, target, name)
-    Expr.IndexExpr(_, pos, target, index) => indexPointer(
-      walker,
-      mutable emitter,
-      pos,
-      target,
-      index,
-    )
-    _ => reportUnsupported(mutable emitter, "lvalue", NODE)
+  // Arrays on the path are made unique first by `_at`. The links of a path are read in a loop,
+  // from the base outwards.
+  let links: Array<Expr> = []
+  let current = expression
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      Expr.FieldExpr(_, _, target, _) | Expr.IndexExpr(_, _, target, _) => {
+        Arrays.push(mutable links, current)
+        current = target
+      }
+      _ => {
+        isDone = true
+      }
+    }
   }
+  let base = ""
+  if (current is Expr.Ident(nodeId, _, _)) {
+    base = identPointer(mutable emitter, nodeId)
+  } else {
+    return reportUnsupported(mutable emitter, "lvalue", NODE)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    const link = links[position]
+    if (link is Expr.FieldExpr(_, _, target, name)) {
+      base = fieldPointer(mutable emitter, target, name, base)
+    } else if (link is Expr.IndexExpr(_, pos, target, index)) {
+      base = indexPointer(walker, mutable emitter, pos, target, index, base)
+    }
+    // A long path is kept in a pointer, so the text does not nest its parentheses without limit.
+    if (Str.length(base) > LONG_CODE) {
+      const linkType = copy(readNodeType(emitter, getExpressionId(link)))
+      base = pointerTemp(mutable emitter, linkType, base)
+    }
+  }
+  return base
 }
 
 function identPointer(mutable emitter: Emitter, nodeId: int): string uses alloc {
@@ -1425,13 +1650,12 @@ function identPointer(mutable emitter: Emitter, nodeId: int): string uses alloc 
   return reportUnsupported(mutable emitter, "lvalue", NODE)
 }
 
-function fieldPointer<W: EmitWalker>(
-  walker: W,
+function fieldPointer(
   mutable emitter: Emitter,
   target: Expr,
   name: string,
+  base: string,
 ): string uses alloc {
-  const base = EmitWalker.emitLvaluePointer(walker, mutable emitter, target)
   const targetType = copy(readNodeType(emitter, getExpressionId(target)))
   // Writing through a box copies a shared cell first.
   if (targetType is Type.TBox(element)) {
@@ -1448,10 +1672,11 @@ function indexPointer<W: EmitWalker>(
   pos: Pos,
   target: Expr,
   index: Expr,
+  base: string,
 ): string uses alloc {
   const arrayType = copy(readNodeType(emitter, getExpressionId(target)))
   if (arrayType is Type.TFixedArray(fixedElement, _)) {
-    const fixedBase = EmitWalker.emitLvaluePointer(walker, mutable emitter, target)
+    const fixedBase = base
     const fixedIndex = EmitWalker.emitExpression(walker, mutable emitter, index)
     const fixedIndexTemp = temp(mutable emitter, Type.TInt, fixedIndex.text)
     return pointerTemp(
@@ -1461,7 +1686,6 @@ function indexPointer<W: EmitWalker>(
     )
   }
   if (arrayType is Type.TArray(element)) {
-    const base = EmitWalker.emitLvaluePointer(walker, mutable emitter, target)
     const indexCode = EmitWalker.emitExpression(walker, mutable emitter, index)
     const indexTemp = temp(mutable emitter, Type.TInt, indexCode.text)
     const arrayStruct = containerStruct(emitter, arrayType)
@@ -1519,11 +1743,33 @@ function isStaticValue(emitter: Emitter, body: int, value: Expr, depth: int): bo
       depth + 1,
     )
     Expr.UnaryExpr(_, _, _, operand) => isStaticValue(emitter, body, operand, depth + 1)
-    Expr.BinaryExpr(_, _, _, left, right) =>
-      isStaticValue(emitter, body, left, depth + 1) &&
-      isStaticValue(emitter, body, right, depth + 1)
+    Expr.BinaryExpr(_, _, _, _, _) => isStaticBinary(emitter, body, value, depth)
     _ => false
   }
+}
+
+function isStaticBinary(emitter: Emitter, body: int, value: Expr, depth: int): bool uses alloc {
+  // The operands of a chain are checked in a loop, from the left; the depth limit does not count
+  // the length of the chain.
+  let rights: Array<Expr> = []
+  let current = value
+  while (true) {
+    if (current is Expr.BinaryExpr(_, _, _, left, right)) {
+      Arrays.push(mutable rights, right)
+      current = left
+    } else {
+      break
+    }
+  }
+  if (!isStaticValue(emitter, body, current, depth + 1)) {
+    return false
+  }
+  for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+    if (!isStaticValue(emitter, body, rights[position], depth + 1)) {
+      return false
+    }
+  }
+  return true
 }
 
 function isStaticName(

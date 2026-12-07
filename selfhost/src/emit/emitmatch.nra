@@ -495,9 +495,11 @@ export function emitIfIs<W: EmitWalker>(
   walker: W,
   mutable emitter: Emitter,
   statement: Stmt,
+  takenFlag: string,
 ) uses alloc {
   // The subject is held for the whole statement, because the pattern's names
-  // read from it.
+  // read from it. With a flag the else branch is not written: the then block sets the flag, and the
+  // caller goes on with the next branch once the subject is released.
   if (statement is Stmt.IfStmt(_, condition, then, orElse)) {
     if (condition is Expr.IsExpr(_, _, subject, pattern)) {
       const subjectType = copy(readNodeType(emitter, getExpressionId(subject)))
@@ -527,16 +529,21 @@ export function emitIfIs<W: EmitWalker>(
       bindPattern(walker, mutable emitter, pattern, held, false, true)
       EmitWalker.emitBlockInScope(walker, mutable emitter, then)
       popScope(mutable emitter)
+      if (takenFlag != "") {
+        writeLine(mutable emitter, `${takenFlag} = true;`)
+      }
       emitter.indent--
       if (orElse is Some(otherwise)) {
-        writeLine(mutable emitter, "} else {")
-        emitter.indent++
-        if (otherwise is Stmt.BlockStmt(elseBlock)) {
-          EmitWalker.emitBlock(walker, mutable emitter, elseBlock, false)
-        } else {
-          EmitWalker.emitStatement(walker, mutable emitter, otherwise)
+        if (takenFlag == "") {
+          writeLine(mutable emitter, "} else {")
+          emitter.indent++
+          if (otherwise is Stmt.BlockStmt(elseBlock)) {
+            EmitWalker.emitBlock(walker, mutable emitter, elseBlock, false)
+          } else {
+            EmitWalker.emitStatement(walker, mutable emitter, otherwise)
+          }
+          emitter.indent--
         }
-        emitter.indent--
       }
       writeLine(mutable emitter, "}")
       popScope(mutable emitter)

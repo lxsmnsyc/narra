@@ -4,7 +4,17 @@
 // the call into a feature module.
 import { substring } from "narrac/driver/textops"
 import * as Int from "std/int"
-import { Pos, Stmt, Block, Expr, Pattern, LoopReference, MatchArm } from "narrac/syntax/ast"
+import {
+  Pos,
+  Stmt,
+  Block,
+  Expr,
+  Pattern,
+  LoopReference,
+  MatchArm,
+  collectChain,
+  findChainChild,
+} from "narrac/syntax/ast"
 import { Type } from "narrac/check/types"
 import { Ref, BindingKind, getExpressionId } from "narrac/check/check"
 import { cachedCType } from "narrac/emit/cnames"
@@ -413,6 +423,8 @@ function emitReturn<W: EmitWalker>(
   emitter.frames = Tail.withoutLastFrame(emitter.frames)
 }
 
+const FLAT_BRANCHES = 64
+
 function emitIf<W: EmitWalker>(
   walker: W,
   mutable emitter: Emitter,
@@ -421,34 +433,143 @@ function emitIf<W: EmitWalker>(
   then: Block,
   orElse: Option<Stmt>,
 ) uses alloc {
-  // A condition decided by the build target keeps one branch and no test.
-  if (emitter.checker.foldedConditions[getExpressionId(condition)] is Some(holds)) {
-    emitKeptBranch(walker, mutable emitter, holds, then, orElse)
-    return
-  }
-  if (condition is Expr.IsExpr(_, _, _, _)) {
-    Match.emitIfIs(walker, mutable emitter, statement)
-    return
-  }
-  beginStatement(mutable emitter)
-  const code = EmitWalker.emitExpression(walker, mutable emitter, condition)
-  const holds = temp(mutable emitter, Type.TBool, code.text)
-  endStatement(mutable emitter)
-  writeLine(mutable emitter, `if (${holds}) {`)
-  emitter.indent++
-  emitBlock(walker, mutable emitter, then, false)
-  emitter.indent--
-  if (orElse is Some(otherwise)) {
-    writeLine(mutable emitter, "} else {")
-    emitter.indent++
-    if (otherwise is Stmt.BlockStmt(elseBlock)) {
-      emitBlock(walker, mutable emitter, elseBlock, false)
-    } else {
-      emitStatement(walker, mutable emitter, otherwise)
+  // A long `else if` chain is written flat, since C compilers limit how deep blocks nest.
+  let branchCount = 1
+  let counted = orElse
+  while (true) {
+    if (counted is Some(counting)) {
+      if (counting is Stmt.IfStmt(_, _, _, nextElse)) {
+        branchCount++
+        counted = nextElse
+        continue
+      }
     }
-    emitter.indent--
+    break
   }
+  if (branchCount > FLAT_BRANCHES) {
+    emitFlatIf(walker, mutable emitter, statement, condition, then, orElse)
+    return
+  }
+  // An `else if` chain is emitted in a loop. Each branch after the first sits in the `else`
+  // block of the one before, which stays open until the last branch is written.
+  let openBlocks = 0
+  let currentStatement = statement
+  let currentCondition = condition
+  let currentThen = copy(then)
+  let currentElse = orElse
+  while (true) {
+    // A condition decided by the build target keeps one branch and no test.
+    if (emitter.checker.foldedConditions[getExpressionId(currentCondition)] is Some(holds)) {
+      emitKeptBranch(walker, mutable emitter, holds, currentThen, currentElse)
+      break
+    }
+    if (currentCondition is Expr.IsExpr(_, _, _, _)) {
+      Match.emitIfIs(walker, mutable emitter, currentStatement, "")
+      break
+    }
+    beginStatement(mutable emitter)
+    const code = EmitWalker.emitExpression(walker, mutable emitter, currentCondition)
+    const holds = temp(mutable emitter, Type.TBool, code.text)
+    endStatement(mutable emitter)
+    writeLine(mutable emitter, `if (${holds}) {`)
+    emitter.indent++
+    emitBlock(walker, mutable emitter, currentThen, false)
+    emitter.indent--
+    if (currentElse is Some(otherwise)) {
+      writeLine(mutable emitter, "} else {")
+      emitter.indent++
+      if (otherwise is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+        openBlocks++
+        currentStatement = otherwise
+        currentCondition = nextCondition
+        currentThen = copy(nextThen)
+        currentElse = nextElse
+        continue
+      }
+      if (otherwise is Stmt.BlockStmt(elseBlock)) {
+        emitBlock(walker, mutable emitter, elseBlock, false)
+      } else {
+        emitStatement(walker, mutable emitter, otherwise)
+      }
+      emitter.indent--
+    }
+    writeLine(mutable emitter, "}")
+    break
+  }
+  while (openBlocks > 0) {
+    emitter.indent--
+    writeLine(mutable emitter, "}")
+    openBlocks--
+  }
+}
+
+function emitFlatIf<W: EmitWalker>(
+  walker: W,
+  mutable emitter: Emitter,
+  statement: Stmt,
+  condition: Expr,
+  then: Block,
+  orElse: Option<Stmt>,
+) uses alloc {
+  // Each branch tests its condition, runs its block and jumps to the end; the branches stay
+  // at one level of nesting.
+  emitter.tempCount++
+  const endLabel = `chain_end_${Int.toString(emitter.tempCount)}`
+  writeLine(mutable emitter, "{")
+  emitter.indent++
+  // One flag holds each condition in turn, so the function does not grow a local for every branch.
+  const flag = temp(mutable emitter, Type.TBool, "false")
+  let currentStatement = statement
+  let currentCondition = condition
+  let currentThen = copy(then)
+  let currentElse = orElse
+  while (true) {
+    if (emitter.checker.foldedConditions[getExpressionId(currentCondition)] is Some(holds)) {
+      if (holds) {
+        emitKeptBranch(walker, mutable emitter, true, currentThen, None)
+        break
+      }
+    } else if (currentCondition is Expr.IsExpr(_, _, _, _)) {
+      writeLine(mutable emitter, `${flag} = false;`)
+      Match.emitIfIs(walker, mutable emitter, currentStatement, flag)
+      writeLine(mutable emitter, `if (${flag}) {`)
+      writeLine(mutable emitter, `  goto ${endLabel};`)
+      writeLine(mutable emitter, "}")
+    } else {
+      beginStatement(mutable emitter)
+      const code = EmitWalker.emitExpression(walker, mutable emitter, currentCondition)
+      writeLine(mutable emitter, `${flag} = ${code.text};`)
+      endStatement(mutable emitter)
+      writeLine(mutable emitter, `if (${flag}) {`)
+      emitter.indent++
+      emitBlock(walker, mutable emitter, currentThen, false)
+      writeLine(mutable emitter, `goto ${endLabel};`)
+      emitter.indent--
+      writeLine(mutable emitter, "}")
+    }
+    if (currentElse is Some(otherwise)) {
+      if (otherwise is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+        currentStatement = otherwise
+        currentCondition = nextCondition
+        currentThen = copy(nextThen)
+        currentElse = nextElse
+        continue
+      }
+      writeLine(mutable emitter, "{")
+      emitter.indent++
+      if (otherwise is Stmt.BlockStmt(elseBlock)) {
+        emitBlock(walker, mutable emitter, elseBlock, false)
+      } else {
+        emitStatement(walker, mutable emitter, otherwise)
+      }
+      emitter.indent--
+      writeLine(mutable emitter, "}")
+    }
+    break
+  }
+  emitter.indent--
   writeLine(mutable emitter, "}")
+  writeLine(mutable emitter, `${endLabel}:;`)
 }
 
 function emitKeptBranch<W: EmitWalker>(
@@ -1052,13 +1173,7 @@ function scanHoistStatement(emitter: Emitter, mutable scan: HoistScan, statement
         scanHoistExpression(emitter, mutable scan, returned)
       }
     }
-    Stmt.IfStmt(_, condition, then, orElse) => {
-      scanHoistExpression(emitter, mutable scan, condition)
-      scanHoistBlock(emitter, mutable scan, then)
-      if (orElse is Some(otherwise)) {
-        scanHoistStatement(emitter, mutable scan, otherwise)
-      }
-    }
+    Stmt.IfStmt(_, _, _, _) => scanHoistBranches(emitter, mutable scan, statement)
     Stmt.WhileStmt(_, _, condition, body) => {
       scanHoistExpression(emitter, mutable scan, condition)
       scanHoistBlock(emitter, mutable scan, body)
@@ -1131,6 +1246,66 @@ function scanHoistArms(
   }
 }
 
+function scanHoistBranches(emitter: Emitter, mutable scan: HoistScan, statement: Stmt) uses alloc {
+  // The branches of an `else if` chain are read in a loop.
+  let current = statement
+  while (true) {
+    if (current is Stmt.IfStmt(_, condition, then, orElse)) {
+      scanHoistExpression(emitter, mutable scan, condition)
+      scanHoistBlock(emitter, mutable scan, then)
+      if (orElse is Some(otherwise)) {
+        if (otherwise is Stmt.IfStmt(_, _, _, _)) {
+          current = otherwise
+          continue
+        }
+        scanHoistStatement(emitter, mutable scan, otherwise)
+      }
+    }
+    break
+  }
+}
+
+function scanHoistChain(emitter: Emitter, mutable scan: HoistScan, expression: Expr) uses alloc {
+  // The base first, then the rest of each link from the innermost out, in a loop.
+  const links = collectChain(expression)
+  for (const link of Arrays.values(links)) {
+    if (link is Expr.CallExpr(_, _, _, _, _)) {
+      if (isPathEndingCall(emitter.checker, emitter.body, link)) {
+        scan.exits++
+      }
+    }
+  }
+  const lastLink = links[Arrays.length(links) - 1]
+  if (findChainChild(lastLink) is Some(base)) {
+    // An array indexed directly is not a use of the whole array.
+    if (!(lastLink is Expr.IndexExpr(_, _, _, _)) || findArrayLocal(emitter, base) < 0) {
+      scanHoistExpression(emitter, mutable scan, base)
+    }
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => {
+        scanHoistExpression(emitter, mutable scan, index)
+      }
+      Expr.BinaryExpr(_, _, _, _, right) => {
+        scanHoistExpression(emitter, mutable scan, right)
+      }
+      Expr.CallExpr(callId, _, _, _, arguments) => {
+        let measured = false
+        if (readNodeRef(emitter, callId) is Ref.Builtin(builtin)) {
+          measured = emitter.checker.registry.functions[builtin].name == "Array.length"
+        }
+        for (const argument of Arrays.values(arguments)) {
+          if (!measured || findArrayLocal(emitter, argument.value) < 0) {
+            scanHoistExpression(emitter, mutable scan, argument.value)
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
 function scanHoistExpression(
   emitter: Emitter,
   mutable scan: HoistScan,
@@ -1144,29 +1319,11 @@ function scanHoistExpression(
         Arrays.push(mutable scan.disqualified, index)
       }
     }
-    Expr.IndexExpr(_, _, target, index) => {
-      if (findArrayLocal(emitter, target) < 0) {
-        scanHoistExpression(emitter, mutable scan, target)
-      }
-      scanHoistExpression(emitter, mutable scan, index)
-    }
-    Expr.CallExpr(callId, _, callee, _, arguments) => {
-      if (isPathEndingCall(emitter.checker, emitter.body, expression)) {
-        scan.exits++
-      }
-      scanHoistExpression(emitter, mutable scan, callee)
-      let measured = false
-      if (readNodeRef(emitter, callId) is Ref.Builtin(builtin)) {
-        measured = emitter.checker.registry.functions[builtin].name == "Array.length"
-      }
-      for (const argument of Arrays.values(arguments)) {
-        if (!measured || findArrayLocal(emitter, argument.value) < 0) {
-          scanHoistExpression(emitter, mutable scan, argument.value)
-        }
-      }
-    }
-    Expr.FieldExpr(_, _, target, _) => {
-      scanHoistExpression(emitter, mutable scan, target)
+    Expr.IndexExpr(_, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _)
+      | Expr.FieldExpr(_, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _) => {
+      scanHoistChain(emitter, mutable scan, expression)
     }
     Expr.IsExpr(_, _, subject, _) => {
       scanHoistExpression(emitter, mutable scan, subject)
@@ -1192,10 +1349,6 @@ function scanHoistExpression(
     }
     Expr.AsyncExpr(_, _, operand) => {
       scanHoistExpression(emitter, mutable scan, operand)
-    }
-    Expr.BinaryExpr(_, _, _, left, right) => {
-      scanHoistExpression(emitter, mutable scan, left)
-      scanHoistExpression(emitter, mutable scan, right)
     }
     Expr.StructLit(_, _, _, _, fields, spread) => {
       for (const field of Arrays.values(fields)) {

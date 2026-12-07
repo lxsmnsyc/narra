@@ -1,12 +1,12 @@
 ---
 id: chain-iteration
 title: "Walk long chains in a loop, so chains leave the nesting limit"
-status: todo
+status: active
 priority: should
 type: fix
 story:
 early: false
-outline: true
+outline: false
 milestone:
 target:
 ship: auto

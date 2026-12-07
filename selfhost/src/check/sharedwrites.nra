@@ -14,7 +14,18 @@
 // their message texts have integer ids (PlaceTable), so comparing two places
 // compares integers.
 import { substring, filledArray } from "narrac/driver/textops"
-import { Pos, Expr, Stmt, Block, Arg, FieldInit, Param, Pattern } from "narrac/syntax/ast"
+import {
+  Pos,
+  Expr,
+  Stmt,
+  Block,
+  Arg,
+  FieldInit,
+  Param,
+  Pattern,
+  collectChain,
+  findChainChild,
+} from "narrac/syntax/ast"
 import { Type } from "narrac/check/types"
 import {
   Checker,
@@ -191,6 +202,8 @@ struct WriteWalk {
   // Renames of a tracked value, reported after the walk, once for each position.
   renames: Array<FoundRename>
   renamePositions: Set<int>
+  // The shares of the chain nodes that were walked ahead of their parents, by node id.
+  walkedAhead: Map<int, Array<ValueShare>>
 }
 
 struct FoundRename {
@@ -322,13 +335,25 @@ function isInsideSite(site: WriteSite, pos: Pos): bool {
 
 function findPlaceEnd(expression: Expr): Pos {
   // Where a written place ends, for the names, fields and indexes a place is made of.
+  // The member names after a base add their width to the end of the base.
+  let nameWidth = 0
+  let base = expression
+  while (true) {
+    if (base is Expr.FieldExpr(_, _, target, name)) {
+      nameWidth += 1 + Str.length(name)
+      base = target
+    } else {
+      break
+    }
+  }
+  const baseEnd = findBaseEnd(base)
+  return Pos { line: baseEnd.line, column: baseEnd.column + nameWidth }
+}
+
+function findBaseEnd(expression: Expr): Pos {
   return match (expression) {
     Expr.Ident(_, pos, name) => Pos { line: pos.line, column: pos.column + Str.length(name) }
     Expr.IntLit(_, pos, text) => Pos { line: pos.line, column: pos.column + Str.length(text) }
-    Expr.FieldExpr(_, _, target, name) => {
-      const targetEnd = findPlaceEnd(target)
-      return Pos { line: targetEnd.line, column: targetEnd.column + 1 + Str.length(name) }
-    }
     Expr.IndexExpr(_, _, _, index) => {
       const indexEnd = findPlaceEnd(index)
       return Pos { line: indexEnd.line, column: indexEnd.column + 1 }
@@ -388,6 +413,7 @@ function createWalk(): WriteWalk uses alloc {
     heldWrites: [],
     renames: [],
     renamePositions: Sets.create(),
+    walkedAhead: Map {},
   }
 }
 
@@ -733,33 +759,52 @@ function findPlace(
   mutable walk: WriteWalk,
   expression: Expr,
 ): Option<Place> uses alloc {
-  // The place an expression names: a local or a constant, then fields and elements.
-  match (expression) {
-    Expr.Ident(nodeId, _, name) => {
-      return findNamedPlace(mutable walk, getRef(checker, nodeId), name)
-    }
-    Expr.FieldExpr(_, _, target, name) => {
-      if (findPlace(checker, mutable walk, target) is Some(base)) {
-        const part = findFieldPart(mutable walk.places, name)
-        return Some(extendByPart(mutable walk.places, base, part))
+  // The place an expression names: a local or a constant, then fields and elements. The parts are
+  // read down to the root and added from the root out.
+  let parts: Array<Expr> = []
+  let current = expression
+  let root = expression
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      Expr.FieldExpr(_, _, target, _) => {
+        Arrays.push(mutable parts, current)
+        current = target
       }
-      return None
-    }
-    Expr.IndexExpr(_, _, target, index) => {
-      if (findPlace(checker, mutable walk, target) is Some(container)) {
-        // The text says the index as written; the part says only whether it is a literal.
-        const part = findPart(mutable walk.places, writeIndexKey(index))
-        const piece = findIndexPiece(mutable walk.places, index)
-        const id = findChildPlace(mutable walk.places, container.id, part)
-        const text = findText(mutable walk.places, container.text, piece)
-        return Some(Place { root: container.root, id, text })
+      Expr.IndexExpr(_, _, target, _) => {
+        Arrays.push(mutable parts, current)
+        current = target
       }
-      return None
-    }
-    _ => {
-      return None
+      _ => {
+        root = current
+        isDone = true
+      }
     }
   }
+  let found: Option<Place> = None
+  if (root is Expr.Ident(nodeId, _, name)) {
+    found = findNamedPlace(mutable walk, getRef(checker, nodeId), name)
+  }
+  for (let position = Arrays.length(parts) - 1; position >= 0; position--) {
+    if (found is Some(container)) {
+      match (parts[position]) {
+        Expr.FieldExpr(_, _, _, name) => {
+          const part = findFieldPart(mutable walk.places, name)
+          found = Some(extendByPart(mutable walk.places, container, part))
+        }
+        Expr.IndexExpr(_, _, _, index) => {
+          // The text says the index as written; the part says only whether it is a literal.
+          const part = findPart(mutable walk.places, writeIndexKey(index))
+          const piece = findIndexPiece(mutable walk.places, index)
+          const id = findChildPlace(mutable walk.places, container.id, part)
+          const text = findText(mutable walk.places, container.text, piece)
+          found = Some(Place { root: container.root, id, text })
+        }
+        _ => {}
+      }
+    }
+  }
+  return found
 }
 
 function findIndexPiece(mutable places: PlaceTable, index: Expr): int uses alloc {
@@ -783,21 +828,63 @@ function writeIndexKey(index: Expr): string uses alloc {
 }
 
 function writeIndexText(index: Expr): string uses alloc {
-  return match (index) {
-    Expr.Ident(_, _, name) => name
-    Expr.IntLit(_, _, text) => text
-    Expr.StringLit(_, _, value, _) => `"${value}"`
-    Expr.FieldExpr(_, _, target, name) => `${writeIndexText(target)}.${name}`
-    _ => "..."
+  let names: Array<string> = []
+  let current = index
+  let text = "..."
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      Expr.Ident(_, _, name) => {
+        text = name
+        isDone = true
+      }
+      Expr.IntLit(_, _, literal) => {
+        text = literal
+        isDone = true
+      }
+      Expr.StringLit(_, _, value, _) => {
+        text = `"${value}"`
+        isDone = true
+      }
+      Expr.FieldExpr(_, _, target, name) => {
+        Arrays.push(mutable names, name)
+        current = target
+      }
+      _ => {
+        isDone = true
+      }
+    }
   }
+  for (let position = Arrays.length(names) - 1; position >= 0; position--) {
+    text = `${text}.${names[position]}`
+  }
+  return text
 }
 
 function writeCalleeText(callee: Expr): string uses alloc {
-  return match (callee) {
-    Expr.Ident(_, _, name) => name
-    Expr.FieldExpr(_, _, target, name) => `${writeCalleeText(target)}.${name}`
-    _ => "the call"
+  let names: Array<string> = []
+  let current = callee
+  let text = "the call"
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      Expr.Ident(_, _, name) => {
+        text = name
+        isDone = true
+      }
+      Expr.FieldExpr(_, _, target, name) => {
+        Arrays.push(mutable names, name)
+        current = target
+      }
+      _ => {
+        isDone = true
+      }
+    }
   }
+  for (let position = Arrays.length(names) - 1; position >= 0; position--) {
+    text = `${text}.${names[position]}`
+  }
+  return text
 }
 
 // ---- The state
@@ -1505,10 +1592,7 @@ function canWriteInStatement(statement: Stmt): bool {
       isPartTarget(target) || canWriteInExpression(target) || canWriteInExpression(value)
     Stmt.ExprStmt(_, expression) => canWriteInExpression(expression)
     Stmt.ReturnStmt(_, value) => canWriteInOptionalExpression(value)
-    Stmt.IfStmt(_, condition, then, orElse) =>
-      canWriteInExpression(condition) ||
-      canWriteInBlock(then) ||
-      canWriteInOptionalStatement(orElse)
+    Stmt.IfStmt(_, condition, then, orElse) => canWriteInIf(condition, then, orElse)
     Stmt.WhileStmt(_, _, condition, body) =>
       canWriteInExpression(condition) || canWriteInBlock(body)
     Stmt.CForStmt(_, _, init, condition, step, body) =>
@@ -1546,13 +1630,67 @@ function isPartTarget(target: Expr): bool {
   return target is Expr.FieldExpr(_, _, _, _) || target is Expr.IndexExpr(_, _, _, _)
 }
 
+function canWriteInChain(expression: Expr): bool {
+  const links = collectChain(expression)
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    if (canWriteInExpression(base)) {
+      return true
+    }
+  }
+  for (const link of Arrays.values(links)) {
+    match (link) {
+      Expr.IndexExpr(_, _, _, index) => {
+        if (canWriteInExpression(index)) {
+          return true
+        }
+      }
+      Expr.BinaryExpr(_, _, _, _, right) => {
+        if (canWriteInExpression(right)) {
+          return true
+        }
+      }
+      Expr.CallExpr(_, _, _, _, arguments) => {
+        for (const argument of Arrays.values(arguments)) {
+          if (argument.isMutable || canWriteInExpression(argument.value)) {
+            return true
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  return false
+}
+
+function canWriteInIf(condition: Expr, then: Block, orElse: Option<Stmt>): bool {
+  // The `else if` branches are read in a loop.
+  let currentCondition = condition
+  let currentThen = copy(then)
+  let currentElse = orElse
+  while (true) {
+    if (canWriteInExpression(currentCondition) || canWriteInBlock(currentThen)) {
+      return true
+    }
+    if (currentElse is Some(other)) {
+      if (other is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+        currentCondition = nextCondition
+        currentThen = copy(nextThen)
+        currentElse = nextElse
+        continue
+      }
+      return canWriteInStatement(other)
+    }
+    return false
+  }
+}
+
 function canWriteInExpression(expression: Expr): bool {
   match (expression) {
-    Expr.FieldExpr(_, _, target, _) => {
-      return canWriteInExpression(target)
-    }
-    Expr.IndexExpr(_, _, target, index) => {
-      return canWriteInExpression(target) || canWriteInExpression(index)
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _) => {
+      return canWriteInChain(expression)
     }
     Expr.TemplateLit(_, _, parts) => {
       return canWriteInExpressions(parts)
@@ -1563,17 +1701,6 @@ function canWriteInExpression(expression: Expr): bool {
     Expr.MapLit(_, _, _, keys, values) => {
       return canWriteInExpressions(keys) || canWriteInExpressions(values)
     }
-    Expr.CallExpr(_, _, callee, _, arguments) => {
-      if (canWriteInExpression(callee)) {
-        return true
-      }
-      for (const argument of Arrays.values(arguments)) {
-        if (argument.isMutable || canWriteInExpression(argument.value)) {
-          return true
-        }
-      }
-      return false
-    }
     Expr.UnaryExpr(_, _, _, operand) => {
       return canWriteInExpression(operand)
     }
@@ -1582,9 +1709,6 @@ function canWriteInExpression(expression: Expr): bool {
     }
     Expr.AsyncExpr(_, _, operand) => {
       return canWriteInExpression(operand)
-    }
-    Expr.BinaryExpr(_, _, _, left, right) => {
-      return canWriteInExpression(left) || canWriteInExpression(right)
     }
     Expr.StructLit(_, _, _, _, fields, spread) => {
       for (const field of Arrays.values(fields)) {
@@ -1667,20 +1791,43 @@ function collectConditionLocals(
     if (!isPlaceExpression(subject)) {
       collectPatternLocals(checker, pattern, mutable locals)
     }
-  } else if (condition is Expr.BinaryExpr(_, _, operator, left, right)) {
+  } else if (condition is Expr.BinaryExpr(_, _, operator, _, _)) {
     if (operator == "&&") {
-      collectConditionLocals(checker, left, mutable locals)
-      collectConditionLocals(checker, right, mutable locals)
+      // The operands of a chain of && in order: the innermost left first.
+      let rights: Array<Expr> = []
+      let innermost = condition
+      while (true) {
+        if (innermost is Expr.BinaryExpr(_, _, innerOperator, left, right)) {
+          if (innerOperator == "&&") {
+            Arrays.push(mutable rights, right)
+            innermost = left
+            continue
+          }
+        }
+        break
+      }
+      collectConditionLocals(checker, innermost, mutable locals)
+      for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+        collectConditionLocals(checker, rights[position], mutable locals)
+      }
     }
   }
 }
 
 function isPlaceExpression(expression: Expr): bool {
-  return match (expression) {
-    Expr.Ident(_, _, _) => true
-    Expr.FieldExpr(_, _, target, _) => isPlaceExpression(target)
-    Expr.IndexExpr(_, _, target, _) => isPlaceExpression(target)
-    _ => false
+  let current = expression
+  while (true) {
+    match (current) {
+      Expr.Ident(_, _, _) => {
+        return true
+      }
+      Expr.FieldExpr(_, _, target, _) | Expr.IndexExpr(_, _, target, _) => {
+        current = target
+      }
+      _ => {
+        return false
+      }
+    }
   }
 }
 
@@ -1768,21 +1915,39 @@ function walkStatement(checker: Checker, mutable walk: WriteWalk, statement: Stm
       }
     }
     Stmt.IfStmt(_, condition, then, orElse) => {
-      evaluateIgnored(checker, mutable walk, condition)
-      // The bindings of an `is` on a fresh value hold it until the block ends.
-      let bound: Array<int> = []
-      collectConditionLocals(checker, condition, mutable bound)
-      holdBindings(mutable walk, bound, then.end.line)
-      const start = copy(walk.state)
-      walkBlock(checker, mutable walk, then)
-      releaseBindings(mutable walk, bound)
-      let afterThen = walk.state
-      walk.state = copy(start)
-      if (orElse is Some(other)) {
-        walkStatement(checker, mutable walk, other)
+      // The `else if` branches are read in a loop; the state after each then branch waits until
+      // the later branches are walked.
+      let afterBranches: Array<FlowState> = []
+      let currentCondition = condition
+      let currentThen = copy(then)
+      let currentElse = orElse
+      while (true) {
+        evaluateIgnored(checker, mutable walk, currentCondition)
+        // The bindings of an `is` on a fresh value hold it until the block ends.
+        let bound: Array<int> = []
+        collectConditionLocals(checker, currentCondition, mutable bound)
+        holdBindings(mutable walk, bound, currentThen.end.line)
+        const start = copy(walk.state)
+        walkBlock(checker, mutable walk, currentThen)
+        releaseBindings(mutable walk, bound)
+        Arrays.push(mutable afterBranches, walk.state)
+        walk.state = copy(start)
+        if (currentElse is Some(other)) {
+          if (other is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+            currentCondition = nextCondition
+            currentThen = copy(nextThen)
+            currentElse = nextElse
+            continue
+          }
+          walkStatement(checker, mutable walk, other)
+        }
+        break
       }
-      mergeInto(mutable afterThen, walk.state)
-      walk.state = afterThen
+      for (let position = Arrays.length(afterBranches) - 1; position >= 0; position--) {
+        let afterThen = copy(afterBranches[position])
+        mergeInto(mutable afterThen, walk.state)
+        walk.state = afterThen
+      }
     }
     Stmt.WhileStmt(_, _, condition, body) => walkLoop(
       checker,
@@ -2111,14 +2276,26 @@ function evaluatePlaceParts(
   mutable walk: WriteWalk,
   expression: Expr,
 ) uses alloc {
-  // The indexes inside a place are read before the place.
-  match (expression) {
-    Expr.FieldExpr(_, _, target, _) => evaluatePlaceParts(checker, mutable walk, target)
-    Expr.IndexExpr(_, _, target, index) => {
-      evaluatePlaceParts(checker, mutable walk, target)
-      evaluateIgnored(checker, mutable walk, index)
+  // The indexes inside a place are read before the place: the innermost first.
+  let indexes: Array<Expr> = []
+  let current = expression
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      Expr.FieldExpr(_, _, target, _) => {
+        current = target
+      }
+      Expr.IndexExpr(_, _, target, index) => {
+        Arrays.push(mutable indexes, index)
+        current = target
+      }
+      _ => {
+        isDone = true
+      }
     }
-    _ => {}
+  }
+  for (let position = Arrays.length(indexes) - 1; position >= 0; position--) {
+    evaluateIgnored(checker, mutable walk, indexes[position])
   }
 }
 
@@ -2172,7 +2349,71 @@ function evaluate(
   // Walks an expression in evaluation order and returns the places its value
   // shares. A value whose type holds no tracked value shares nothing.
   const nodeId = getExpressionId(expression)
+  if (walk.walkedAhead[nodeId] is Some(done)) {
+    const _ = Maps.remove(mutable walk.walkedAhead, nodeId)
+    return done
+  }
+  walkAhead(checker, mutable walk, expression)
   const shares = evaluateParts(checker, mutable walk, expression)
+  return markShares(checker, mutable walk, nodeId, shares)
+}
+
+function walkAhead(checker: Checker, mutable walk: WriteWalk, expression: Expr) uses alloc {
+  // A long chain of calls, members and indexes is walked from its innermost node outwards, so the
+  // walk of each node finds its child done and the recursion stays shallow.
+  let links: Array<Expr> = []
+  let current = expression
+  let isDone = false
+  while (!isDone) {
+    let child: Option<Expr> = None
+    match (current) {
+      Expr.FieldExpr(_, _, target, _) => {
+        child = Some(target)
+      }
+      Expr.IndexExpr(_, _, target, _) => {
+        child = Some(target)
+      }
+      Expr.CallExpr(nodeId, _, callee, _, _) => {
+        if (getRef(checker, nodeId) is Ref.Value) {
+          child = Some(callee)
+        }
+      }
+      _ => {}
+    }
+    if (child is Some(next)) {
+      const isLink =
+        next is Expr.FieldExpr(_, _, _, _) ||
+          next is Expr.IndexExpr(_, _, _, _) ||
+          next is Expr.CallExpr(_, _, _, _, _)
+      // A place is walked by its parent as a whole.
+      if (!isLink || findPlace(checker, mutable walk, current) is Some(_)) {
+        isDone = true
+      } else if (walk.walkedAhead[getExpressionId(next)] is Some(_)) {
+        isDone = true
+      } else {
+        Arrays.push(mutable links, next)
+        current = next
+      }
+    } else {
+      isDone = true
+    }
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    // A place node keeps its parts for its parent.
+    if (findPlace(checker, mutable walk, links[position]) is Some(_)) {
+      continue
+    }
+    const shares = evaluate(checker, mutable walk, links[position])
+    walk.walkedAhead[getExpressionId(links[position])] = shares
+  }
+}
+
+function markShares(
+  checker: Checker,
+  mutable walk: WriteWalk,
+  nodeId: int,
+  shares: Array<ValueShare>,
+): Array<ValueShare> from shares uses alloc {
   if (Arrays.length(shares) == 0) {
     return shares
   }
@@ -2209,6 +2450,10 @@ function isMarked(shares: Array<ValueShare>, tracked: bool): bool {
 
 function evaluateIgnored(checker: Checker, mutable walk: WriteWalk, expression: Expr) uses alloc {
   // Like evaluate, for a value nobody keeps: a place read is only a use.
+  if (walk.walkedAhead[getExpressionId(expression)] is Some(_)) {
+    const _ = Maps.remove(mutable walk.walkedAhead, getExpressionId(expression))
+    return
+  }
   match (expression) {
     Expr.Ident(nodeId, pos, name) => {
       const ref = getRef(checker, nodeId)
@@ -2232,9 +2477,22 @@ function evaluateIgnored(checker: Checker, mutable walk: WriteWalk, expression: 
     Expr.UnaryExpr(_, _, _, operand) => evaluateIgnored(checker, mutable walk, operand)
     Expr.AwaitExpr(_, _, operand) => evaluateIgnored(checker, mutable walk, operand)
     Expr.AsyncExpr(_, _, operand) => evaluateIgnored(checker, mutable walk, operand)
-    Expr.BinaryExpr(_, _, _, left, right) => {
-      evaluateIgnored(checker, mutable walk, left)
-      evaluateIgnored(checker, mutable walk, right)
+    Expr.BinaryExpr(_, _, _, _, _) => {
+      // The operands of a chain in order: the innermost left first.
+      let rights: Array<Expr> = []
+      let innermost = expression
+      while (true) {
+        if (innermost is Expr.BinaryExpr(_, _, _, left, right)) {
+          Arrays.push(mutable rights, right)
+          innermost = left
+        } else {
+          break
+        }
+      }
+      evaluateIgnored(checker, mutable walk, innermost)
+      for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+        evaluateIgnored(checker, mutable walk, rights[position])
+      }
     }
     _ => {
       const _ = evaluate(checker, mutable walk, expression)
@@ -2326,18 +2584,8 @@ function evaluateParts(
       }
       return evaluate(checker, mutable walk, body)
     }
-    Expr.BinaryExpr(nodeId, _, _, left, right) => {
-      // Comparisons and arithmetic give values that share nothing.
-      if (getNodeType(checker, nodeId) is Some(binaryType)) {
-        if (!canHoldShared(checker, mutable walk, binaryType)) {
-          evaluateIgnored(checker, mutable walk, left)
-          evaluateIgnored(checker, mutable walk, right)
-          return []
-        }
-      }
-      let operandShares = evaluate(checker, mutable walk, left)
-      appendShares(mutable operandShares, evaluate(checker, mutable walk, right))
-      return operandShares
+    Expr.BinaryExpr(_, _, _, _, _) => {
+      return evaluateBinaryChain(checker, mutable walk, expression)
     }
     Expr.StructLit(nodeId, _, _, _, fields, spread) => {
       let shares: Array<ValueShare> = []
@@ -2411,6 +2659,55 @@ function evaluateParts(
       return []
     }
   }
+}
+
+function evaluateBinaryChain(
+  checker: Checker,
+  mutable walk: WriteWalk,
+  expression: Expr,
+): Array<ValueShare> from walk uses alloc {
+  // The operands of a chain, from the innermost out. Comparisons and arithmetic give values that
+  // share nothing.
+  let links: Array<Expr> = []
+  let current = expression
+  while (true) {
+    if (current is Expr.BinaryExpr(_, _, _, left, _)) {
+      Arrays.push(mutable links, current)
+      current = left
+    } else {
+      break
+    }
+  }
+  const innermost = Arrays.length(links) - 1
+  let operandShares: Array<ValueShare> = []
+  for (let position = innermost; position >= 0; position--) {
+    if (links[position] is Expr.BinaryExpr(nodeId, _, _, left, right)) {
+      let canHold = true
+      if (getNodeType(checker, nodeId) is Some(binaryType)) {
+        canHold = canHoldShared(checker, mutable walk, binaryType)
+      }
+      if (position == innermost) {
+        if (canHold) {
+          operandShares = evaluate(checker, mutable walk, left)
+        } else {
+          evaluateIgnored(checker, mutable walk, left)
+        }
+      }
+      if (canHold) {
+        appendShares(mutable operandShares, evaluate(checker, mutable walk, right))
+      } else {
+        evaluateIgnored(checker, mutable walk, right)
+        operandShares = []
+      }
+      // The node that holds this one as its left operand reads it as an evaluated value.
+      if (position > 0) {
+        if (canHold) {
+          operandShares = markShares(checker, mutable walk, nodeId, operandShares)
+        }
+      }
+    }
+  }
+  return operandShares
 }
 
 function evaluateSpread(

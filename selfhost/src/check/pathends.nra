@@ -84,11 +84,23 @@ function isIfEnding(
   then: Block,
   orElse: Option<Stmt>,
 ): bool uses alloc {
-  if (orElse is Some(other)) {
-    return !hasReachableEnd(checker, bodyIndex, then) &&
-      isStatementEnding(checker, bodyIndex, other)
+  // The `else if` branches are read in a loop.
+  let currentThen = copy(then)
+  let currentElse = orElse
+  while (true) {
+    if (currentElse is Some(other)) {
+      if (hasReachableEnd(checker, bodyIndex, currentThen)) {
+        return false
+      }
+      if (other is Stmt.IfStmt(_, _, nextThen, nextElse)) {
+        currentThen = copy(nextThen)
+        currentElse = nextElse
+        continue
+      }
+      return isStatementEnding(checker, bodyIndex, other)
+    }
+    return false
   }
-  return false
 }
 
 export function findBlockOpenPath(
@@ -129,14 +141,24 @@ function findIfOpenPath(
   then: Block,
   orElse: Option<Stmt>,
 ): Option<string> {
-  if (orElse is Some(other)) {
-    const thenOpen = findBlockOpenPath(checker, bodyIndex, then)
-    if (thenOpen is Some(_)) {
-      return thenOpen
+  // The `else if` branches are read in a loop.
+  let currentThen = copy(then)
+  let currentElse = orElse
+  while (true) {
+    if (currentElse is Some(other)) {
+      const thenOpen = findBlockOpenPath(checker, bodyIndex, currentThen)
+      if (thenOpen is Some(_)) {
+        return thenOpen
+      }
+      if (other is Stmt.IfStmt(_, _, nextThen, nextElse)) {
+        currentThen = copy(nextThen)
+        currentElse = nextElse
+        continue
+      }
+      return findStatementOpenPath(checker, bodyIndex, other)
     }
-    return findStatementOpenPath(checker, bodyIndex, other)
+    return Some("the `if` has no `else`, so the path where its condition is false does not return")
   }
-  return Some("the `if` has no `else`, so the path where its condition is false does not return")
 }
 
 function findExpressionOpenPath(
@@ -241,13 +263,23 @@ function breakLeavesLoop(label: string, target: string, nested: bool): bool {
 }
 
 function ifHasLeavingBreak(label: string, then: Block, orElse: Option<Stmt>, nested: bool): bool {
-  if (hasLeavingBreak(label, then.statements, nested)) {
-    return true
+  // The `else if` branches are read in a loop.
+  let currentThen = copy(then)
+  let currentElse = orElse
+  while (true) {
+    if (hasLeavingBreak(label, currentThen.statements, nested)) {
+      return true
+    }
+    if (currentElse is Some(other)) {
+      if (other is Stmt.IfStmt(_, _, nextThen, nextElse)) {
+        currentThen = copy(nextThen)
+        currentElse = nextElse
+        continue
+      }
+      return statementHasLeavingBreak(label, other, nested)
+    }
+    return false
   }
-  if (orElse is Some(other)) {
-    return statementHasLeavingBreak(label, other, nested)
-  }
-  return false
 }
 
 function expressionHasLeavingBreak(label: string, expression: Expr, nested: bool): bool {

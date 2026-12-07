@@ -430,20 +430,38 @@ function evaluateCondition(checker: Checker, expression: Expr): Option<BuildValu
       }
       return None
     }
-    Expr.BinaryExpr(_, _, operator, left, right) => evaluateBinary(checker, operator, left, right)
+    Expr.BinaryExpr(_, _, _, _, _) => evaluateBinaryChain(checker, expression)
     Expr.IsExpr(_, _, subject, pattern) => evaluateIs(checker, subject, pattern)
     _ => None
   }
 }
 
+function evaluateBinaryChain(checker: Checker, expression: Expr): Option<BuildValue> {
+  // The left side of a chain is read in a loop: the base first, then each link from the innermost.
+  let links: Array<Expr> = []
+  let current = expression
+  while (true) {
+    if (current is Expr.BinaryExpr(_, _, _, left, _)) {
+      Arrays.push(mutable links, current)
+      current = left
+    } else {
+      break
+    }
+  }
+  let value = evaluateCondition(checker, current)
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    if (links[position] is Expr.BinaryExpr(_, _, operator, _, right)) {
+      value = evaluateBinary(operator, value, evaluateCondition(checker, right))
+    }
+  }
+  return value
+}
+
 function evaluateBinary(
-  checker: Checker,
   operator: string,
-  left: Expr,
-  right: Expr,
+  leftValue: Option<BuildValue>,
+  rightValue: Option<BuildValue>,
 ): Option<BuildValue> {
-  const leftValue = evaluateCondition(checker, left)
-  const rightValue = evaluateCondition(checker, right)
   if (leftValue is Some(first)) {
     if (rightValue is Some(second)) {
       const constant = first.constant || second.constant

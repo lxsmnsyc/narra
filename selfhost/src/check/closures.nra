@@ -15,7 +15,18 @@
 // A function type is a plain Type.TFunc, so Go's funcOf interning and
 // finishFuncTypes are not ported: selfhost-emit collects the function types
 // it needs.
-import { Pos, Expr, Arg, Param, TypeExpr, Block, Stmt, MatchArm } from "narrac/syntax/ast"
+import {
+  Pos,
+  Expr,
+  Arg,
+  Param,
+  TypeExpr,
+  Block,
+  Stmt,
+  MatchArm,
+  collectChain,
+  findChainChild,
+} from "narrac/syntax/ast"
 import { quoteGo } from "narrac/syntax/parser"
 import { Type } from "narrac/check/types"
 import {
@@ -361,9 +372,20 @@ function walkReturns(mutable found: Array<Option<Expr>>, statement: Stmt) uses a
     }
     Stmt.ReturnStmt(_, value) => Arrays.push(mutable found, value)
     Stmt.IfStmt(_, _, then, orElse) => {
-      walkReturns(mutable found, Stmt.BlockStmt(then))
-      if (orElse is Some(other)) {
-        walkReturns(mutable found, other)
+      // The `else if` branches are read in a loop.
+      let currentThen = copy(then)
+      let currentElse = orElse
+      while (true) {
+        walkReturns(mutable found, Stmt.BlockStmt(currentThen))
+        if (currentElse is Some(other)) {
+          if (other is Stmt.IfStmt(_, _, nextThen, nextElse)) {
+            currentThen = copy(nextThen)
+            currentElse = nextElse
+            continue
+          }
+          walkReturns(mutable found, other)
+        }
+        break
       }
     }
     Stmt.WhileStmt(_, _, _, body)
@@ -697,36 +719,49 @@ function checkCalleeExclusive(
   }
 }
 
+function collectChainRoots(
+  checker: Checker,
+  expression: Expr,
+  mutable roots: Array<int>,
+) uses alloc {
+  // The base first, then the rest of each link from the innermost out.
+  const links = collectChain(expression)
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    collectMutableRoots(checker, base, mutable roots)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => collectMutableRoots(checker, index, mutable roots)
+      Expr.BinaryExpr(_, _, _, _, right) => collectMutableRoots(checker, right, mutable roots)
+      Expr.CallExpr(_, _, _, _, arguments) => {
+        for (const arg of Arrays.values(arguments)) {
+          if (arg.isMutable) {
+            const root = findAssignedLocal(checker, arg.value)
+            if (root >= 0) {
+              Arrays.push(mutable roots, root)
+            }
+          }
+          collectMutableRoots(checker, arg.value, mutable roots)
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
 function collectMutableRoots(
   checker: Checker,
   expression: Expr,
   mutable roots: Array<int>,
 ) uses alloc {
   match (expression) {
-    Expr.CallExpr(_, _, callee, _, arguments) => {
-      collectMutableRoots(checker, callee, mutable roots)
-      for (const arg of Arrays.values(arguments)) {
-        if (arg.isMutable) {
-          const root = findAssignedLocal(checker, arg.value)
-          if (root >= 0) {
-            Arrays.push(mutable roots, root)
-          }
-        }
-        collectMutableRoots(checker, arg.value, mutable roots)
-      }
-    }
-    Expr.FieldExpr(_, _, target, _) => collectMutableRoots(checker, target, mutable roots)
-    Expr.IndexExpr(_, _, target, index) => {
-      collectMutableRoots(checker, target, mutable roots)
-      collectMutableRoots(checker, index, mutable roots)
-    }
+    Expr.CallExpr(_, _, _, _, _)
+      | Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _) => collectChainRoots(checker, expression, mutable roots)
     Expr.UnaryExpr(_, _, _, operand) => collectMutableRoots(checker, operand, mutable roots)
     Expr.AwaitExpr(_, _, operand) => collectMutableRoots(checker, operand, mutable roots)
     Expr.AsyncExpr(_, _, operand) => collectMutableRoots(checker, operand, mutable roots)
-    Expr.BinaryExpr(_, _, _, left, right) => {
-      collectMutableRoots(checker, left, mutable roots)
-      collectMutableRoots(checker, right, mutable roots)
-    }
     Expr.IsExpr(_, _, subject, _) => collectMutableRoots(checker, subject, mutable roots)
     Expr.TemplateLit(_, _, parts) => collectAllRoots(checker, parts, mutable roots)
     Expr.StructLit(_, _, _, _, fields, _) => {

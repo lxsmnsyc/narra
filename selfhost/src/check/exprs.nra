@@ -30,6 +30,9 @@ import {
   Stmt,
   Block,
   Arg,
+  isTaggedArguments,
+  collectChain,
+  findChainChild,
   FieldInit,
   TypeExpr,
   Decl,
@@ -111,6 +114,7 @@ import { findNarrowable, findNarrowed, endNarrowing } from "narrac/check/pattern
 import {
   splitIntLiteral,
   narrowByCondition,
+  extendNarrowing,
   checkDivisor,
   checkShiftCount,
   collectAssignedInExpr,
@@ -162,15 +166,91 @@ export function checkExpression<W: Walker>(
   expression: Expr,
   want: Option<Type>,
 ): Type from want uses alloc {
+  const expressionId = getExpressionId(expression)
+  // A chain node that was checked ahead of its parent keeps its recorded type.
+  if (Sets.has(checker.prechecked, expressionId)) {
+    Sets.remove(mutable checker.prechecked, expressionId)
+    if (getNodeType(checker, expressionId) is Some(recorded)) {
+      return copy(recorded)
+    }
+  }
   if (Arrays.length(checker.loopBorrows) > 0) {
     checkLoopBorrows(mutable checker, expression)
   }
+  precheckChain(mutable checker, walker, expression)
   const found = checkExpressionKind(mutable checker, walker, expression, want)
-  setNodeType(mutable checker, getExpressionId(expression), found)
+  setNodeType(mutable checker, expressionId, found)
   if (checker.threads) {
     ThreadCheck.checkScopeValue(mutable checker, expression, found)
   }
   return found
+}
+
+function findCheckedChild(expression: Expr): Option<Expr> from expression {
+  // The expression that the check of a call, member or index node passes to checkExpression.
+  return match (expression) {
+    Expr.FieldExpr(_, _, target, _) => Some(target)
+    Expr.IndexExpr(_, _, target, _) => Some(target)
+    Expr.CallExpr(_, _, callee, _, arguments) => {
+      if (isTaggedArguments(arguments)) {
+        return None
+      }
+      if (callee is Expr.FieldExpr(_, _, target, _)) {
+        return Some(target)
+      }
+      return Some(callee)
+    }
+    _ => None
+  }
+}
+
+function isCheckedLink(expression: Expr): bool {
+  return expression is Expr.FieldExpr(_, _, _, _) ||
+    expression is Expr.IndexExpr(_, _, _, _) ||
+    expression is Expr.CallExpr(_, _, _, _, _)
+}
+
+// The three nodes closest to the base are left to the normal recursion: the checks of a name or a
+// module member look at the shape of those.
+const CHAIN_BASE_LINKS = 3
+
+function precheckChain<W: Walker>(
+  mutable checker: Checker,
+  walker: W,
+  expression: Expr,
+) uses alloc {
+  // A long chain of calls, members and indexes is checked from its innermost node outwards, so
+  // the check of each node finds its child already done and the recursion stays shallow.
+  if (!isCheckedLink(expression)) {
+    return
+  }
+  let links: Array<Expr> = []
+  let current = expression
+  while (true) {
+    const child = findCheckedChild(current)
+    if (child is Some(next)) {
+      if (!isCheckedLink(next) || Sets.has(checker.prechecked, getExpressionId(next))) {
+        break
+      }
+      Arrays.push(mutable links, next)
+      current = next
+    } else {
+      break
+    }
+  }
+  if (Arrays.length(links) <= CHAIN_BASE_LINKS) {
+    return
+  }
+  if (Arrays.length(checker.loopBorrows) > 0) {
+    for (const link of Arrays.values(links)) {
+      checkLoopBorrows(mutable checker, link)
+    }
+  }
+  for (let position = Arrays.length(links) - 1 - CHAIN_BASE_LINKS; position >= 0; position--) {
+    const link = links[position]
+    checkExpression(mutable checker, walker, link, None)
+    Sets.add(mutable checker.prechecked, getExpressionId(link))
+  }
 }
 
 function checkLoopBorrows(mutable checker: Checker, expression: Expr) uses alloc {
@@ -328,15 +408,7 @@ function checkExpressionKind<W: Walker>(
         operand,
         want,
       )
-      Expr.BinaryExpr(_, pos, operator, left, right) => checkBinary(
-        mutable checker,
-        walker,
-        pos,
-        operator,
-        left,
-        right,
-        want,
-      )
+      Expr.BinaryExpr(_, _, _, _, _) => checkBinaryChain(mutable checker, walker, expression, want)
       Expr.StructLit(_, pos, typeName, typeArguments, fields, spread) => checkStructLiteral(
         mutable checker,
         walker,
@@ -1823,13 +1895,39 @@ function collectConcatLeaves(
   expression: Expr,
   mutable leaves: Array<Expr>,
 ): bool uses alloc {
-  // False unless every operand is a string name or a string literal.
-  match (expression) {
-    Expr.BinaryExpr(_, _, operator, left, right) => {
-      return operator == "+" &&
-        collectConcatLeaves(checker, left, mutable leaves) &&
-        collectConcatLeaves(checker, right, mutable leaves)
+  // False unless every operand is a string name or a string literal. The left side of a chain is
+  // read in a loop; only a right operand that is itself a `+` recurses.
+  let rights: Array<Expr> = []
+  let current = expression
+  let isDone = false
+  while (!isDone) {
+    if (current is Expr.BinaryExpr(_, _, operator, left, right)) {
+      if (operator != "+") {
+        return false
+      }
+      Arrays.push(mutable rights, right)
+      current = left
+    } else {
+      isDone = true
     }
+  }
+  if (!collectConcatLeaf(checker, current, mutable leaves)) {
+    return false
+  }
+  for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+    if (!collectConcatLeaves(checker, rights[position], mutable leaves)) {
+      return false
+    }
+  }
+  return true
+}
+
+function collectConcatLeaf(
+  checker: Checker,
+  expression: Expr,
+  mutable leaves: Array<Expr>,
+): bool uses alloc {
+  match (expression) {
     Expr.Ident(nodeId, _, _) => {
       Arrays.push(mutable leaves, expression)
       return getNodeType(checker, nodeId) is Some(Type.TStr)
@@ -1948,41 +2046,120 @@ function reportMixedIntegers(
   )
 }
 
-function checkBinary<W: Walker>(
+function findLeftWant(operator: string, want: Option<Type>): Option<Type> from want {
+  // A sized integer wanted from the whole expression types the left operand of an
+  // integer operator.
+  if (want is Some(wanted)) {
+    if ((isSizedInteger(wanted) || wanted == Type.TF32) && !isComparison(operator)) {
+      return want
+    }
+  }
+  return None
+}
+
+function checkBinaryChain<W: Walker>(
   mutable checker: Checker,
   walker: W,
+  expression: Expr,
+  want: Option<Type>,
+): Type from want uses alloc {
+  // The binary nodes on the left are read in a loop: the wanted types go down the chain, and the
+  // types come back up it.
+  let links: Array<Expr> = []
+  let wants: Array<Option<Type>> = []
+  let current = expression
+  let currentWant = want
+  let isChain = true
+  while (isChain) {
+    if (current is Expr.BinaryExpr(_, _, operator, left, _)) {
+      Arrays.push(mutable links, current)
+      Arrays.push(mutable wants, currentWant)
+      if (left is Expr.BinaryExpr(_, _, _, _, _)) {
+        currentWant = findLeftWant(operator, currentWant)
+        current = left
+      } else {
+        isChain = false
+      }
+    } else {
+      isChain = false
+    }
+  }
+  let leftType = Type.TVoid
+  // A run of one logical operator keeps one scope open, so each operand adds its facts once.
+  let isOpen = false
+  let openOperator = ""
+  let openRight = expression
+  const innermost = Arrays.length(links) - 1
+  for (let position = innermost; position >= 0; position--) {
+    if (links[position] is Expr.BinaryExpr(_, pos, operator, left, right)) {
+      const isLogical = operator == "&&" || operator == "||"
+      const holds = operator == "&&"
+      let rightType = Type.TVoid
+      if (position == innermost) {
+        const leftWant = findLeftWant(operator, wants[position])
+        if (leftWant is None && isNumberLiteral(left) && !isNumberLiteral(right)) {
+          rightType = checkExpression(mutable checker, walker, right, None)
+          leftType = checkExpression(mutable checker, walker, left, Some(rightType))
+        } else {
+          leftType = checkExpression(mutable checker, walker, left, leftWant)
+          // The right side of && sees the left one true, and the right side of || sees it false.
+          pushScope(mutable checker)
+          isOpen = true
+          if (isLogical) {
+            narrowByCondition(mutable checker, left, holds)
+          }
+          rightType = checkExpression(mutable checker, walker, right, Some(leftType))
+        }
+      } else {
+        if (isOpen && isLogical && openOperator == operator) {
+          extendNarrowing(mutable checker, openRight, holds)
+        } else {
+          if (isOpen) {
+            popScope(mutable checker)
+          }
+          pushScope(mutable checker)
+          isOpen = true
+          if (isLogical) {
+            narrowByCondition(mutable checker, left, holds)
+          }
+        }
+        rightType = checkExpression(mutable checker, walker, right, Some(leftType))
+      }
+      openOperator = operator
+      openRight = right
+      if (isOpen) {
+        let continues = false
+        if (position > 0 && isLogical) {
+          if (links[position - 1] is Expr.BinaryExpr(_, _, nextOperator, _, _)) {
+            continues = nextOperator == operator
+          }
+        }
+        if (!continues) {
+          popScope(mutable checker)
+          isOpen = false
+        }
+      }
+      leftType = finishBinary(mutable checker, pos, operator, left, right, leftType, rightType)
+      if (position > 0) {
+        setNodeType(mutable checker, getExpressionId(links[position]), leftType)
+        if (checker.threads) {
+          ThreadCheck.checkScopeValue(mutable checker, links[position], leftType)
+        }
+      }
+    }
+  }
+  return leftType
+}
+
+function finishBinary(
+  mutable checker: Checker,
   pos: Pos,
   operator: string,
   left: Expr,
   right: Expr,
-  want: Option<Type>,
-): Type from want uses alloc {
-  // The left operand gives the expected type of the right one. A sized
-  // integer wanted from the whole expression types the left operand of an
-  // integer operator; a literal on the left takes the type of the right.
-  let leftWant: Option<Type> = None
-  if (want is Some(wanted)) {
-    if ((isSizedInteger(wanted) || wanted == Type.TF32) && !isComparison(operator)) {
-      leftWant = want
-    }
-  }
-  let leftType = Type.TVoid
-  let rightType = Type.TVoid
-  if (leftWant is None && isNumberLiteral(left) && !isNumberLiteral(right)) {
-    rightType = checkExpression(mutable checker, walker, right, None)
-    leftType = checkExpression(mutable checker, walker, left, Some(rightType))
-  } else {
-    leftType = checkExpression(mutable checker, walker, left, leftWant)
-    // The right side of && sees the left one true, and the right side of || sees it false.
-    pushScope(mutable checker)
-    if (operator == "&&") {
-      narrowByCondition(mutable checker, left, true)
-    } else if (operator == "||") {
-      narrowByCondition(mutable checker, left, false)
-    }
-    rightType = checkExpression(mutable checker, walker, right, Some(leftType))
-    popScope(mutable checker)
-  }
+  leftType: Type,
+  rightType: Type,
+): Type from leftType uses alloc {
   if (operator != "&&" && operator != "||" && (isVector(leftType) || isVector(rightType))) {
     return checkVectorOperator(mutable checker, pos, operator, leftType, rightType)
   }
@@ -2547,20 +2724,49 @@ export function checkExclusive(
   }
 }
 
+function chainUsesLocal(checker: Checker, expression: Expr, local: int): bool uses alloc {
+  // The base first, then each link from the innermost out, in a loop.
+  const links = collectChain(expression)
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    if (usesLocal(checker, base, local)) {
+      return true
+    }
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => {
+        if (usesLocal(checker, index, local)) {
+          return true
+        }
+      }
+      Expr.BinaryExpr(_, _, _, _, right) => {
+        if (usesLocal(checker, right, local)) {
+          return true
+        }
+      }
+      Expr.CallExpr(_, _, _, _, arguments) => {
+        if (argumentsUseLocal(checker, arguments, local)) {
+          return true
+        }
+      }
+      _ => {}
+    }
+  }
+  return false
+}
+
 export function usesLocal(checker: Checker, expression: Expr, local: int): bool uses alloc {
   // Does not look into closures or match arms.
   return match (expression) {
     Expr.Ident(nodeId, _, _) => getRef(checker, nodeId) == Ref.Local(local)
-    Expr.FieldExpr(_, _, target, _) => usesLocal(checker, target, local)
-    Expr.IndexExpr(_, _, target, index) =>
-      usesLocal(checker, target, local) || usesLocal(checker, index, local)
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _) => chainUsesLocal(checker, expression, local)
     Expr.UnaryExpr(_, _, _, operand) => usesLocal(checker, operand, local)
     Expr.AwaitExpr(_, _, operand) => usesLocal(checker, operand, local)
     Expr.AsyncExpr(_, _, operand) => usesLocal(checker, operand, local)
-    Expr.BinaryExpr(_, _, _, left, right) =>
-      usesLocal(checker, left, local) || usesLocal(checker, right, local)
     Expr.IsExpr(_, _, subject, _) => usesLocal(checker, subject, local)
-    Expr.CallExpr(_, _, _, _, arguments) => argumentsUseLocal(checker, arguments, local)
     Expr.TemplateLit(_, _, parts) => anyUsesLocal(checker, parts, local)
     Expr.StructLit(_, _, _, _, fields, _) => fieldsUseLocal(checker, fields, local)
     Expr.ArrayLit(_, _, elements, _) => anyUsesLocal(checker, elements, local)
@@ -2669,10 +2875,23 @@ function collectStatementExpressions(statement: Stmt, mutable found: Array<Expr>
       }
     }
     Stmt.IfStmt(_, condition, then, orElse) => {
-      collectExpressionAndArms(condition, mutable found)
-      collectBlockExpressions(then, mutable found)
-      if (orElse is Some(other)) {
-        collectStatementExpressions(other, mutable found)
+      // The `else if` branches are read in a loop.
+      let currentCondition = condition
+      let currentThen = copy(then)
+      let currentElse = orElse
+      while (true) {
+        collectExpressionAndArms(currentCondition, mutable found)
+        collectBlockExpressions(currentThen, mutable found)
+        if (currentElse is Some(other)) {
+          if (other is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+            currentCondition = nextCondition
+            currentThen = copy(nextThen)
+            currentElse = nextElse
+            continue
+          }
+          collectStatementExpressions(other, mutable found)
+        }
+        break
       }
     }
     Stmt.WhileStmt(_, _, condition, body) => {
@@ -2975,12 +3194,35 @@ export function checkContentsChange(
 }
 
 export function describePlace(expression: Expr): string uses alloc {
-  return match (expression) {
-    Expr.Ident(_, _, name) => name
-    Expr.FieldExpr(_, _, target, name) => `${describePlace(target)}.${name}`
-    Expr.IndexExpr(_, _, target, index) => `${describePlace(target)}[${describeIndex(index)}]`
-    _ => "..."
+  // Walk down to the root, then write the parts from the root out.
+  let parts: Array<string> = []
+  let current = expression
+  let root = "..."
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      Expr.Ident(_, _, name) => {
+        root = name
+        isDone = true
+      }
+      Expr.FieldExpr(_, _, target, name) => {
+        Arrays.push(mutable parts, `.${name}`)
+        current = target
+      }
+      Expr.IndexExpr(_, _, target, index) => {
+        Arrays.push(mutable parts, `[${describeIndex(index)}]`)
+        current = target
+      }
+      _ => {
+        isDone = true
+      }
+    }
   }
+  let text = root
+  for (let position = Arrays.length(parts) - 1; position >= 0; position--) {
+    text = `${text}${parts[position]}`
+  }
+  return text
 }
 
 function describeIndex(index: Expr): string {
@@ -3188,8 +3430,7 @@ function checkConstValue(mutable checker: Checker, name: string, value: Expr): b
     Expr.Ident(_, _, _) => true
     Expr.FieldExpr(nodeId, _, target, _) => checkConstField(mutable checker, name, nodeId, target)
     Expr.UnaryExpr(_, _, _, operand) => checkConstValue(mutable checker, name, operand)
-    Expr.BinaryExpr(_, _, _, left, right) =>
-      checkConstValue(mutable checker, name, left) && checkConstValue(mutable checker, name, right)
+    Expr.BinaryExpr(_, _, _, _, _) => checkConstBinary(mutable checker, name, value)
     Expr.CallExpr(nodeId, pos, callee, _, arguments) => checkConstCall(
       mutable checker,
       name,
@@ -3249,6 +3490,29 @@ function checkConstValues(
   return true
 }
 
+function checkConstBinary(mutable checker: Checker, name: string, value: Expr): bool uses alloc {
+  // The left operands come first, so a chain is read from its innermost operand outwards.
+  let rights: Array<Expr> = []
+  let current = value
+  while (true) {
+    if (current is Expr.BinaryExpr(_, _, _, left, right)) {
+      Arrays.push(mutable rights, right)
+      current = left
+    } else {
+      break
+    }
+  }
+  if (!checkConstValue(mutable checker, name, current)) {
+    return false
+  }
+  for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+    if (!checkConstValue(mutable checker, name, rights[position])) {
+      return false
+    }
+  }
+  return true
+}
+
 function checkConstField(
   mutable checker: Checker,
   name: string,
@@ -3256,10 +3520,20 @@ function checkConstField(
   target: Expr,
 ): bool uses alloc {
   // A constant of another module (later a constructor or function) is fine.
-  if (getRef(checker, nodeId) != Ref.Unresolved) {
-    return true
+  let currentId = nodeId
+  let current = target
+  while (true) {
+    if (getRef(checker, currentId) != Ref.Unresolved) {
+      return true
+    }
+    if (current is Expr.FieldExpr(nextId, _, nextTarget, _)) {
+      currentId = nextId
+      current = nextTarget
+    } else {
+      break
+    }
   }
-  return checkConstValue(mutable checker, name, target)
+  return checkConstValue(mutable checker, name, current)
 }
 
 function checkConstCall(
@@ -3334,11 +3608,30 @@ function checkConstMap(
 }
 
 export function describeCallee(callee: Expr): string uses alloc {
-  return match (callee) {
-    Expr.Ident(_, _, name) => name
-    Expr.FieldExpr(_, _, target, name) => trimDot(`${describeCallee(target)}.${name}`)
-    _ => "a function value"
+  // The member names of a path, written from the root out.
+  let names: Array<string> = []
+  let current = callee
+  let text = "a function value"
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      Expr.Ident(_, _, name) => {
+        text = name
+        isDone = true
+      }
+      Expr.FieldExpr(_, _, target, name) => {
+        Arrays.push(mutable names, name)
+        current = target
+      }
+      _ => {
+        isDone = true
+      }
+    }
   }
+  for (let position = Arrays.length(names) - 1; position >= 0; position--) {
+    text = trimDot(`${text}.${names[position]}`)
+  }
+  return text
 }
 
 function trimDot(text: string): string uses alloc {

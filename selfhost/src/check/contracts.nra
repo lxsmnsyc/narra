@@ -216,12 +216,30 @@ function collectRequirements(
   mutable requirements: Array<Requirement>,
   report: bool,
 ) uses alloc {
-  if (condition is Expr.BinaryExpr(_, _, operator, left, right)) {
-    if (operator == "&&") {
-      collectRequirements(mutable checker, scope, funcDecl, left, mutable requirements, report)
-      collectRequirements(mutable checker, scope, funcDecl, right, mutable requirements, report)
-      return
+  if (condition is Expr.BinaryExpr(_, _, "&&", _, _)) {
+    // The clauses of a chain of && in order, read in a loop.
+    let rights: Array<Expr> = []
+    let innermost = condition
+    while (true) {
+      if (innermost is Expr.BinaryExpr(_, _, "&&", left, right)) {
+        Arrays.push(mutable rights, right)
+        innermost = left
+      } else {
+        break
+      }
     }
+    collectRequirements(mutable checker, scope, funcDecl, innermost, mutable requirements, report)
+    for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+      collectRequirements(
+        mutable checker,
+        scope,
+        funcDecl,
+        rights[position],
+        mutable requirements,
+        report,
+      )
+    }
+    return
   }
   // One clause: a comparison, or comparisons joined by `||`.
   let sides: Array<Expr> = []
@@ -248,14 +266,20 @@ function collectRequirements(
 }
 
 function collectClauseSides(condition: Expr, mutable sides: Array<Expr>) uses alloc {
-  if (condition is Expr.BinaryExpr(_, _, operator, left, right)) {
-    if (operator == "||") {
-      collectClauseSides(left, mutable sides)
-      collectClauseSides(right, mutable sides)
-      return
+  let rights: Array<Expr> = []
+  let innermost = condition
+  while (true) {
+    if (innermost is Expr.BinaryExpr(_, _, "||", left, right)) {
+      Arrays.push(mutable rights, right)
+      innermost = left
+    } else {
+      break
     }
   }
-  Arrays.push(mutable sides, condition)
+  Arrays.push(mutable sides, innermost)
+  for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+    collectClauseSides(rights[position], mutable sides)
+  }
 }
 
 function reportUnsupported(
@@ -529,7 +553,7 @@ function describeUnsupported(
 ): string uses alloc {
   // `!` over comparisons has a spelling without it, which the message gives.
   if (condition is Expr.UnaryExpr(_, _, operator, operand)) {
-    if (operator == "!") {
+    if (operator == "!" && isShortCondition(operand)) {
       if (rewriteNegation(operand, true) is Some(rewritten)) {
         return `write ${rewritten}`
       }
@@ -568,16 +592,40 @@ function isArithmetic(expression: Expr): bool {
 }
 
 function countParameters(funcDecl: FuncDecl, expression: Expr): int {
-  if (findParameterIndex(funcDecl, expression) >= 0) {
-    return 1
+  // The left side of a chain is read in a loop; only a right operand recurses.
+  let count = 0
+  let current = expression
+  while (true) {
+    if (findParameterIndex(funcDecl, current) >= 0) {
+      return count + 1
+    }
+    if (current is Expr.BinaryExpr(_, _, _, left, right)) {
+      count += countParameters(funcDecl, right)
+      current = left
+    } else if (current is Expr.UnaryExpr(_, _, _, operand)) {
+      current = operand
+    } else {
+      return count
+    }
   }
-  if (expression is Expr.BinaryExpr(_, _, _, left, right)) {
-    return countParameters(funcDecl, left) + countParameters(funcDecl, right)
+}
+
+// A negated condition with more links than this gets no suggested rewrite.
+const REWRITE_LINKS = 200
+
+function isShortCondition(expression: Expr): bool {
+  let links = 0
+  let current = expression
+  while (true) {
+    if (current is Expr.BinaryExpr(_, _, _, left, _)) {
+      links++
+      current = left
+    } else if (current is Expr.UnaryExpr(_, _, _, operand)) {
+      current = operand
+    } else {
+      return links <= REWRITE_LINKS
+    }
   }
-  if (expression is Expr.UnaryExpr(_, _, _, operand)) {
-    return countParameters(funcDecl, operand)
-  }
-  return 0
 }
 
 function rewriteNegation(expression: Expr, negate: bool): Option<string> uses alloc {

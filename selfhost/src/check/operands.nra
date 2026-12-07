@@ -3,7 +3,7 @@
 // constant inside the bit width or a local checked against both ends. The
 // facts about a local live in checker.localNames next to the variant
 // narrowing, so they end together (see endNarrowing in patterns.nra).
-import { Expr, Stmt, Block } from "narrac/syntax/ast"
+import { Expr, Stmt, Block, collectChain, findChainChild } from "narrac/syntax/ast"
 import { substring } from "narrac/driver/textops"
 import { Type, isInteger, isUnsignedInteger } from "narrac/check/types"
 import {
@@ -330,16 +330,25 @@ function narrowByBinary(
     return
   }
   if (isBoth) {
-    // The right side runs after the left one, so a closure in it may assign a name the
-    // left side narrowed; such a name keeps only what the right side says.
-    narrowByCondition(mutable checker, left, holds)
-    let assigned: Array<string> = []
-    collectAssignedInExpr(right, mutable assigned)
-    for (const name of Arrays.values(assigned)) {
-      const local = findLocal(checker, name)
-      endNarrowing(mutable checker, local)
+    // A chain of the same operator is read in a loop: the innermost left side first, then each
+    // right side in order.
+    let rights: Array<Expr> = []
+    let innermost = left
+    while (true) {
+      if (innermost is Expr.BinaryExpr(_, _, innerOperator, innerLeft, innerRight)) {
+        if (innerOperator == operator) {
+          Arrays.push(mutable rights, innerRight)
+          innermost = innerLeft
+          continue
+        }
+      }
+      break
     }
-    narrowByCondition(mutable checker, right, holds)
+    narrowByCondition(mutable checker, innermost, holds)
+    for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+      extendNarrowing(mutable checker, rights[position], holds)
+    }
+    extendNarrowing(mutable checker, right, holds)
     return
   }
   if (!isComparisonOperator(operator)) {
@@ -376,6 +385,18 @@ function narrowByBinary(
     }
     refineFact(mutable checker, local, comparison, bound)
   }
+}
+
+export function extendNarrowing(mutable checker: Checker, right: Expr, holds: bool) uses alloc {
+  // The right side runs after the left one, so a closure in it may assign a name the
+  // left side narrowed; such a name keeps only what the right side says.
+  let assigned: Array<string> = []
+  collectAssignedInExpr(right, mutable assigned)
+  for (const name of Arrays.values(assigned)) {
+    const local = findLocal(checker, name)
+    endNarrowing(mutable checker, local)
+  }
+  narrowByCondition(mutable checker, right, holds)
 }
 
 function narrowByHull(
@@ -452,14 +473,23 @@ function collectChainSides(
   expression: Expr,
   mutable sides: Array<Expr>,
 ) uses alloc {
-  if (expression is Expr.BinaryExpr(_, _, inner, left, right)) {
-    if (inner == operator) {
-      collectChainSides(operator, left, mutable sides)
-      collectChainSides(operator, right, mutable sides)
-      return
+  // The left spine is read in a loop; only the right sides recurse.
+  let rights: Array<Expr> = []
+  let innermost = expression
+  while (true) {
+    if (innermost is Expr.BinaryExpr(_, _, inner, left, right)) {
+      if (inner == operator) {
+        Arrays.push(mutable rights, right)
+        innermost = left
+        continue
+      }
     }
+    break
   }
-  Arrays.push(mutable sides, expression)
+  Arrays.push(mutable sides, innermost)
+  for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+    collectChainSides(operator, rights[position], mutable sides)
+  }
 }
 
 export function buildSideFact(type: Type, comparison: string, bound: int): Fact {
@@ -928,10 +958,19 @@ export function checkShiftCount(
 }
 
 export function findRootName(expression: Expr): string {
-  return match (expression) {
-    Expr.Ident(_, _, name) => name
-    Expr.FieldExpr(_, _, target, _) | Expr.IndexExpr(_, _, target, _) => findRootName(target)
-    _ => ""
+  let current = expression
+  while (true) {
+    match (current) {
+      Expr.Ident(_, _, name) => {
+        return name
+      }
+      Expr.FieldExpr(_, _, target, _) | Expr.IndexExpr(_, _, target, _) => {
+        current = target
+      }
+      _ => {
+        return ""
+      }
+    }
   }
 }
 
@@ -960,10 +999,23 @@ export function collectAssignedInStatement(
       }
     }
     Stmt.IfStmt(_, condition, then, orElse) => {
-      collectAssignedInExpr(condition, mutable names)
-      collectAssignedInBlock(then, mutable names)
-      if (orElse is Some(other)) {
-        collectAssignedInStatement(other, mutable names)
+      // The `else if` branches are read in a loop.
+      let currentCondition = condition
+      let currentThen = copy(then)
+      let currentElse = orElse
+      while (true) {
+        collectAssignedInExpr(currentCondition, mutable names)
+        collectAssignedInBlock(currentThen, mutable names)
+        if (currentElse is Some(other)) {
+          if (other is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+            currentCondition = nextCondition
+            currentThen = copy(nextThen)
+            currentElse = nextElse
+            continue
+          }
+          collectAssignedInStatement(other, mutable names)
+        }
+        break
       }
     }
     Stmt.WhileStmt(_, _, condition, body) => {
@@ -997,15 +1049,38 @@ function collectAssignedInExprs(expressions: Array<Expr>, mutable names: Array<s
   }
 }
 
+function collectAssignedInChain(expression: Expr, mutable names: Array<string>) uses alloc {
+  // The base first, then each link from the innermost out, so the names keep their order.
+  const links = collectChain(expression)
+  const lastLink = links[Arrays.length(links) - 1]
+  if (findChainChild(lastLink) is Some(base)) {
+    collectAssignedInExpr(base, mutable names)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => collectAssignedInExpr(index, mutable names)
+      Expr.BinaryExpr(_, _, _, _, right) => collectAssignedInExpr(right, mutable names)
+      Expr.CallExpr(_, _, _, _, arguments) => {
+        for (const argument of Arrays.values(arguments)) {
+          if (argument.isMutable) {
+            Arrays.push(mutable names, findRootName(argument.value))
+          }
+          collectAssignedInExpr(argument.value, mutable names)
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
 export function collectAssignedInExpr(expression: Expr, mutable names: Array<string>) uses alloc {
   match (expression) {
     Expr.TemplateLit(_, _, parts) => collectAssignedInExprs(parts, mutable names)
-    Expr.FieldExpr(_, _, target, _) => collectAssignedInExpr(target, mutable names)
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _) => collectAssignedInChain(expression, mutable names)
     Expr.IsExpr(_, _, subject, _) => collectAssignedInExpr(subject, mutable names)
-    Expr.IndexExpr(_, _, target, index) => {
-      collectAssignedInExpr(target, mutable names)
-      collectAssignedInExpr(index, mutable names)
-    }
     Expr.MapLit(_, _, _, keys, values) => {
       collectAssignedInExprs(keys, mutable names)
       collectAssignedInExprs(values, mutable names)
@@ -1013,10 +1088,6 @@ export function collectAssignedInExpr(expression: Expr, mutable names: Array<str
     Expr.UnaryExpr(_, _, _, operand) => collectAssignedInExpr(operand, mutable names)
     Expr.AwaitExpr(_, _, operand) => collectAssignedInExpr(operand, mutable names)
     Expr.AsyncExpr(_, _, operand) => collectAssignedInExpr(operand, mutable names)
-    Expr.BinaryExpr(_, _, _, left, right) => {
-      collectAssignedInExpr(left, mutable names)
-      collectAssignedInExpr(right, mutable names)
-    }
     Expr.StructLit(_, _, _, _, fields, spread) => {
       for (const field of Arrays.values(fields)) {
         collectAssignedInExpr(field.value, mutable names)
@@ -1048,15 +1119,6 @@ export function collectAssignedInExpr(expression: Expr, mutable names: Array<str
         if (arm.block is Some(armBlock)) {
           collectAssignedInBlock(armBlock, mutable names)
         }
-      }
-    }
-    Expr.CallExpr(_, _, callee, _, arguments) => {
-      collectAssignedInExpr(callee, mutable names)
-      for (const argument of Arrays.values(arguments)) {
-        if (argument.isMutable) {
-          Arrays.push(mutable names, findRootName(argument.value))
-        }
-        collectAssignedInExpr(argument.value, mutable names)
       }
     }
     _ => {}

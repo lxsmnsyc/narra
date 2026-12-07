@@ -31,6 +31,8 @@ import {
   Pattern,
   MatchArm,
   TypeExpr,
+  collectChain,
+  findChainChild,
 } from "narrac/syntax/ast"
 import { Token, TokenKind } from "narrac/syntax/lexer"
 import { getPosKey } from "narrac/syntax/trivia"
@@ -312,11 +314,24 @@ function collectStatement(mutable collector: Collector, statement: Stmt) uses al
         collectExpression(mutable collector, returned)
       }
     }
-    Stmt.IfStmt(_, condition, thenBlock, orElse) => {
-      collectExpression(mutable collector, condition)
-      collectBlock(mutable collector, thenBlock)
-      if (orElse is Some(elseStatement)) {
-        collectStatement(mutable collector, elseStatement)
+    Stmt.IfStmt(_, _, _, _) => {
+      // An `else if` chain is read in a loop.
+      let current = statement
+      let isDone = false
+      while (!isDone) {
+        isDone = true
+        if (current is Stmt.IfStmt(_, condition, thenBlock, orElse)) {
+          collectExpression(mutable collector, condition)
+          collectBlock(mutable collector, thenBlock)
+          if (orElse is Some(elseStatement)) {
+            if (elseStatement is Stmt.IfStmt(_, _, _, _)) {
+              current = elseStatement
+              isDone = false
+            } else {
+              collectStatement(mutable collector, elseStatement)
+            }
+          }
+        }
       }
     }
     Stmt.WhileStmt(_, _, condition, body) => {
@@ -363,6 +378,94 @@ function addExpressionSite(
   addSite(mutable collector, SiteKind.ExpressionSite, nodeId, pos, end, "", Some(expression))
 }
 
+function collectChainSites(mutable collector: Collector, expression: Expr) uses alloc {
+  // The sites of the links come from the outermost in, then the base, then the rest of each
+  // link from the innermost out.
+  const links = collectChain(expression)
+  let calleeSites: Array<int> = []
+  for (const link of Arrays.values(links)) {
+    match (link) {
+      Expr.FieldExpr(nodeId, pos, _, name) => {
+        addSite(
+          mutable collector,
+          SiteKind.ExpressionSite,
+          nodeId,
+          pos,
+          findNameEnd(pos, name),
+          name,
+          Some(link),
+        )
+        Arrays.push(mutable calleeSites, -1)
+      }
+      Expr.IndexExpr(nodeId, pos, _, _)
+        | Expr.CallExpr(nodeId, pos, _, _, _)
+        | Expr.BinaryExpr(nodeId, pos, _, _, _) => {
+        addExpressionSite(mutable collector, nodeId, pos, link)
+        Arrays.push(mutable calleeSites, Arrays.length(collector.sites))
+      }
+      _ => {
+        Arrays.push(mutable calleeSites, -1)
+      }
+    }
+  }
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    collectExpression(mutable collector, base)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    const link = links[position]
+    match (link) {
+      Expr.IndexExpr(_, _, _, index) => collectExpression(mutable collector, index)
+      Expr.BinaryExpr(_, _, _, _, right) => collectExpression(mutable collector, right)
+      Expr.CallExpr(nodeId, _, callee, _, arguments) => {
+        const calleeSite = calleeSites[position]
+        // The callee's name stands for the function the call resolves to.
+        const isNamed = callee is Expr.Ident(_, _, _) || callee is Expr.FieldExpr(_, _, _, _)
+        if (isNamed && calleeSite < Arrays.length(collector.sites)) {
+          collector.sites[calleeSite].isCallee = true
+        }
+        if (callee is Expr.Ident(_, calleePos, calleeName)) {
+          addSite(
+            mutable collector,
+            SiteKind.CalleeSite,
+            nodeId,
+            calleePos,
+            findNameEnd(calleePos, calleeName),
+            calleeName,
+            Some(link),
+          )
+        }
+        if (callee is Expr.FieldExpr(_, fieldPos, _, fieldName)) {
+          addSite(
+            mutable collector,
+            SiteKind.CalleeSite,
+            nodeId,
+            fieldPos,
+            findNameEnd(fieldPos, fieldName),
+            fieldName,
+            Some(link),
+          )
+        }
+        for (const argument of Arrays.values(arguments)) {
+          // A named argument's label is a use of the parameter.
+          if (argument.name is Some(label)) {
+            addSite(
+              mutable collector,
+              SiteKind.LabelSite,
+              nodeId,
+              argument.pos,
+              findNameEnd(argument.pos, label),
+              label,
+              Some(link),
+            )
+          }
+          collectExpression(mutable collector, argument.value)
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
 function collectExpression(mutable collector: Collector, expression: Expr) uses alloc {
   match (expression) {
     Expr.IntLit(nodeId, pos, _) | Expr.FloatLit(nodeId, pos, _) => addExpressionSite(
@@ -403,79 +506,19 @@ function collectExpression(mutable collector: Collector, expression: Expr) uses 
         )
       }
     }
-    Expr.FieldExpr(nodeId, pos, target, name) => {
-      addSite(
-        mutable collector,
-        SiteKind.ExpressionSite,
-        nodeId,
-        pos,
-        findNameEnd(pos, name),
-        name,
-        Some(expression),
-      )
-      collectExpression(mutable collector, target)
-    }
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _) => collectChainSites(mutable collector, expression)
     Expr.IsExpr(nodeId, pos, subject, pattern) => {
       addExpressionSite(mutable collector, nodeId, pos, expression)
       collectExpression(mutable collector, subject)
       collectPattern(mutable collector, pattern)
     }
-    Expr.IndexExpr(nodeId, pos, target, index) => {
-      addExpressionSite(mutable collector, nodeId, pos, expression)
-      collectExpression(mutable collector, target)
-      collectExpression(mutable collector, index)
-    }
     Expr.MapLit(nodeId, pos, _, keys, values) => {
       addExpressionSite(mutable collector, nodeId, pos, expression)
       collectExpressions(mutable collector, keys)
       collectExpressions(mutable collector, values)
-    }
-    Expr.CallExpr(nodeId, pos, callee, _, arguments) => {
-      addExpressionSite(mutable collector, nodeId, pos, expression)
-      const calleeSite = Arrays.length(collector.sites)
-      collectExpression(mutable collector, callee)
-      // The callee's name stands for the function the call resolves to.
-      const isNamed = callee is Expr.Ident(_, _, _) || callee is Expr.FieldExpr(_, _, _, _)
-      if (isNamed && calleeSite < Arrays.length(collector.sites)) {
-        collector.sites[calleeSite].isCallee = true
-      }
-      if (callee is Expr.Ident(_, calleePos, calleeName)) {
-        addSite(
-          mutable collector,
-          SiteKind.CalleeSite,
-          nodeId,
-          calleePos,
-          findNameEnd(calleePos, calleeName),
-          calleeName,
-          Some(expression),
-        )
-      }
-      if (callee is Expr.FieldExpr(_, fieldPos, _, fieldName)) {
-        addSite(
-          mutable collector,
-          SiteKind.CalleeSite,
-          nodeId,
-          fieldPos,
-          findNameEnd(fieldPos, fieldName),
-          fieldName,
-          Some(expression),
-        )
-      }
-      for (const argument of Arrays.values(arguments)) {
-        // A named argument's label is a use of the parameter.
-        if (argument.name is Some(label)) {
-          addSite(
-            mutable collector,
-            SiteKind.LabelSite,
-            nodeId,
-            argument.pos,
-            findNameEnd(argument.pos, label),
-            label,
-            Some(expression),
-          )
-        }
-        collectExpression(mutable collector, argument.value)
-      }
     }
     Expr.UnaryExpr(nodeId, pos, _, operand) => {
       addExpressionSite(mutable collector, nodeId, pos, expression)
@@ -488,11 +531,6 @@ function collectExpression(mutable collector: Collector, expression: Expr) uses 
     Expr.AsyncExpr(nodeId, pos, operand) => {
       addExpressionSite(mutable collector, nodeId, pos, expression)
       collectExpression(mutable collector, operand)
-    }
-    Expr.BinaryExpr(nodeId, pos, _, left, right) => {
-      addExpressionSite(mutable collector, nodeId, pos, expression)
-      collectExpression(mutable collector, left)
-      collectExpression(mutable collector, right)
     }
     Expr.StructLit(nodeId, pos, _, _, fields, spread) => {
       addExpressionSite(mutable collector, nodeId, pos, expression)

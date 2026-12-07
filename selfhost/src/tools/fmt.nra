@@ -86,6 +86,7 @@ import {
   hasDangling,
   hasTrailing,
   hasLeading,
+  hasAttachedComments,
   moveLeadingToDangling,
   hoistTrailingComments,
   printBracketed,
@@ -1453,26 +1454,54 @@ function printIf(
     text(" "),
     printBlock(printer, thenBlock),
   ]
-  if (orElse is Some(branch)) {
-    // The comments of the else branch go before `else`, on their own lines.
-    let branchKey = ""
-    let branchBody = empty()
-    if (branch is Stmt.IfStmt(branchPos, _, _, _)) {
-      branchKey = getPosKey("s", branchPos)
-      branchBody = printStatementBody(printer, branch)
-    } else if (branch is Stmt.BlockStmt(elseBlock)) {
-      branchKey = getPosKey("b", elseBlock.pos)
-      branchBody = printBlockBody(printer, elseBlock)
+  // An `else if` branch without comments is added to the same list of parts, so a long chain
+  // does not nest its documents.
+  let currentThenKey = getPosKey("b", thenBlock.pos)
+  let currentElse = orElse
+  let isDone = false
+  while (!isDone) {
+    isDone = true
+    if (currentElse is Some(branch)) {
+      // The comments of the else branch go before `else`, on their own lines.
+      let branchKey = ""
+      if (branch is Stmt.IfStmt(branchPos, _, _, _)) {
+        branchKey = getPosKey("s", branchPos)
+      } else if (branch is Stmt.BlockStmt(elseBlock)) {
+        branchKey = getPosKey("b", elseBlock.pos)
+      }
+      if (hasTrailing(printer, currentThenKey) || hasLeading(printer, branchKey)) {
+        // A trailing comment of the block ends the line: `else` starts the next one.
+        Arrays.push(mutable parts, Doc.HardLine)
+      } else {
+        // `else if` stays on the line of the closing brace.
+        Arrays.push(mutable parts, text(" "))
+      }
+      let isFlat = false
+      if (branch is Stmt.IfStmt(_, branchCondition, branchThen, branchElse)) {
+        if (!isTernaryReturn(printer, branch) && !hasAttachedComments(printer, branchKey)) {
+          Arrays.push(mutable parts, text("else if "))
+          Arrays.push(mutable parts, printCondition(printer, branchCondition))
+          Arrays.push(mutable parts, text(" "))
+          Arrays.push(mutable parts, printBlock(printer, branchThen))
+          currentThenKey = getPosKey("b", branchThen.pos)
+          currentElse = branchElse
+          isFlat = true
+          isDone = false
+        }
+      }
+      if (!isFlat) {
+        let branchBody = empty()
+        if (branch is Stmt.IfStmt(_, _, _, _)) {
+          branchBody = printStatementBody(printer, branch)
+        } else if (branch is Stmt.BlockStmt(elseBlock)) {
+          branchBody = printBlockBody(printer, elseBlock)
+        }
+        Arrays.push(
+          mutable parts,
+          withComments(printer, branchKey, Docs.concat([text("else "), branchBody])),
+        )
+      }
     }
-    const elseDocument = withComments(printer, branchKey, Docs.concat([text("else "), branchBody]))
-    if (hasTrailing(printer, getPosKey("b", thenBlock.pos)) || hasLeading(printer, branchKey)) {
-      // A trailing comment of the block ends the line: `else` starts the next one.
-      Arrays.push(mutable parts, Doc.HardLine)
-    } else {
-      // `else if` stays on the line of the closing brace.
-      Arrays.push(mutable parts, text(" "))
-    }
-    Arrays.push(mutable parts, elseDocument)
   }
   return Docs.concat(parts)
 }

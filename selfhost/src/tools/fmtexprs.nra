@@ -429,6 +429,9 @@ function printExpressionBody(
   expression: Expr,
   written: bool,
 ): Document from printer uses alloc {
+  if (isPlainChain(printer, expression)) {
+    return printFlatChain(printer, expression)
+  }
   return match (expression) {
     Expr.IntLit(id, pos, value) | Expr.FloatLit(id, pos, value) => createText(
       getEndedText(printer, id, pos, value),
@@ -737,6 +740,69 @@ function printUnary(
 
 function printBinary(printer: Printer, expression: Expr): Document from printer uses alloc {
   return printBinaryChain(printer, expression, true)
+}
+
+// A chain of members, calls and indexes at least this long is printed as one flat list of parts.
+const FLAT_CHAIN_LINKS = 64
+
+function isPlainChain(printer: Printer, expression: Expr): bool uses alloc {
+  // A chain that has no comment and no parentheses on its way down, and is long enough to nest
+  // its documents deeper than the stack allows.
+  let count = 0
+  let current = expression
+  let isDone = false
+  while (!isDone) {
+    isDone = true
+    if (
+      count > 0 &&
+        (isParenthesized(printer, getExprId(current)) ||
+          hasAttached(printer, getIdKey(getExprId(current))))
+    ) {
+      return false
+    }
+    if (current is Expr.CallExpr(callId, _, _, _, arguments)) {
+      if (isTaggedArguments(arguments)) {
+        return false
+      }
+      if (count == 0 && hasDangling(printer, getIdKey(callId))) {
+        return false
+      }
+    }
+    if (getSpineChild(current) is Some(child)) {
+      count++
+      current = child
+      isDone = false
+    }
+  }
+  return count >= FLAT_CHAIN_LINKS
+}
+
+function printFlatChain(printer: Printer, expression: Expr): Document from printer uses alloc {
+  // The base, then the text of each link from the innermost out, in one list.
+  let links: Array<Expr> = []
+  let current = expression
+  let isDone = false
+  while (!isDone) {
+    isDone = true
+    if (getSpineChild(current) is Some(child)) {
+      Arrays.push(mutable links, current)
+      current = child
+      isDone = false
+    }
+  }
+  let parts: Array<Document> = [printWithMinimum(printer, current, PRIMARY_PRECEDENCE)]
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.FieldExpr(_, _, _, name) => Arrays.push(mutable parts, createText(`.${name}`))
+      Expr.IndexExpr(_, _, _, index) => Arrays.push(mutable parts, printIndex(printer, index))
+      Expr.CallExpr(_, _, _, typeArguments, arguments) => {
+        Arrays.push(mutable parts, printTypeArguments(printer, typeArguments))
+        Arrays.push(mutable parts, printArguments(printer, arguments))
+      }
+      _ => {}
+    }
+  }
+  return createConcat(parts)
 }
 
 function printBinaryChain(

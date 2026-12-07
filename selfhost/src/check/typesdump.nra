@@ -7,7 +7,17 @@
 // node id, and a `local` line where a node declares a local.
 import * as Int from "std/int"
 import * as Str from "std/string"
-import { Pos, Expr, Stmt, Block, Param, Pattern, MatchArm } from "narrac/syntax/ast"
+import {
+  Pos,
+  Expr,
+  Stmt,
+  Block,
+  Param,
+  Pattern,
+  MatchArm,
+  collectChain,
+  findChainChild,
+} from "narrac/syntax/ast"
 import { quoteDump } from "narrac/driver/modules"
 import { Checker, BodyInfo, BodyRoot, Ref, findBodySlot } from "narrac/check/check"
 import { dumpTypeString } from "narrac/check/declsdump"
@@ -211,10 +221,23 @@ function writeStatement(
       }
     }
     Stmt.IfStmt(_, condition, then, orElse) => {
-      writeExpression(mutable out, checker, bodyInfo, condition)
-      writeBlock(mutable out, checker, bodyInfo, then)
-      if (orElse is Some(other)) {
-        writeStatement(mutable out, checker, bodyInfo, other)
+      // The `else if` branches are read in a loop.
+      let currentCondition = condition
+      let currentThen = copy(then)
+      let currentElse = orElse
+      while (true) {
+        writeExpression(mutable out, checker, bodyInfo, currentCondition)
+        writeBlock(mutable out, checker, bodyInfo, currentThen)
+        if (currentElse is Some(other)) {
+          if (other is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+            currentCondition = nextCondition
+            currentThen = copy(nextThen)
+            currentElse = nextElse
+            continue
+          }
+          writeStatement(mutable out, checker, bodyInfo, other)
+        }
+        break
       }
     }
     Stmt.WhileStmt(_, _, condition, body) => {
@@ -264,6 +287,69 @@ function writeExpressions(
   }
 }
 
+function writeChain(
+  mutable out: StringBuilder,
+  checker: Checker,
+  bodyInfo: BodyInfo,
+  expression: Expr,
+) uses alloc {
+  // Every link is written from the outermost in, then the base, then the rest of each link from
+  // the innermost out.
+  const links = collectChain(expression)
+  for (const link of Arrays.values(links)) {
+    match (link) {
+      Expr.FieldExpr(nodeId, pos, _, _) => writeNode(
+        mutable out,
+        checker,
+        bodyInfo,
+        nodeId,
+        pos,
+        "field-expr",
+      )
+      Expr.IndexExpr(nodeId, pos, _, _) => writeNode(
+        mutable out,
+        checker,
+        bodyInfo,
+        nodeId,
+        pos,
+        "index",
+      )
+      Expr.CallExpr(nodeId, pos, _, _, _) => writeNode(
+        mutable out,
+        checker,
+        bodyInfo,
+        nodeId,
+        pos,
+        "call",
+      )
+      Expr.BinaryExpr(nodeId, pos, _, _, _) => writeNode(
+        mutable out,
+        checker,
+        bodyInfo,
+        nodeId,
+        pos,
+        "binary",
+      )
+      _ => {}
+    }
+  }
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    writeExpression(mutable out, checker, bodyInfo, base)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => writeExpression(mutable out, checker, bodyInfo, index)
+      Expr.BinaryExpr(_, _, _, _, right) => writeExpression(mutable out, checker, bodyInfo, right)
+      Expr.CallExpr(_, _, _, _, arguments) => {
+        for (const arg of Arrays.values(arguments)) {
+          writeExpression(mutable out, checker, bodyInfo, arg.value)
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
 function writeExpression(
   mutable out: StringBuilder,
   checker: Checker,
@@ -296,31 +382,19 @@ function writeExpression(
       writeExpressions(mutable out, checker, bodyInfo, parts)
     }
     Expr.Ident(nodeId, pos, _) => writeNode(mutable out, checker, bodyInfo, nodeId, pos, "ident")
-    Expr.FieldExpr(nodeId, pos, target, _) => {
-      writeNode(mutable out, checker, bodyInfo, nodeId, pos, "field-expr")
-      writeExpression(mutable out, checker, bodyInfo, target)
-    }
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _) => writeChain(mutable out, checker, bodyInfo, expression)
     Expr.IsExpr(nodeId, pos, subject, pattern) => {
       writeNode(mutable out, checker, bodyInfo, nodeId, pos, "is")
       writeExpression(mutable out, checker, bodyInfo, subject)
       writePattern(mutable out, checker, bodyInfo, pattern)
     }
-    Expr.IndexExpr(nodeId, pos, target, index) => {
-      writeNode(mutable out, checker, bodyInfo, nodeId, pos, "index")
-      writeExpression(mutable out, checker, bodyInfo, target)
-      writeExpression(mutable out, checker, bodyInfo, index)
-    }
     Expr.MapLit(nodeId, pos, _, keys, values) => {
       writeNode(mutable out, checker, bodyInfo, nodeId, pos, "map")
       writeExpressions(mutable out, checker, bodyInfo, keys)
       writeExpressions(mutable out, checker, bodyInfo, values)
-    }
-    Expr.CallExpr(nodeId, pos, callee, _, arguments) => {
-      writeNode(mutable out, checker, bodyInfo, nodeId, pos, "call")
-      writeExpression(mutable out, checker, bodyInfo, callee)
-      for (const arg of Arrays.values(arguments)) {
-        writeExpression(mutable out, checker, bodyInfo, arg.value)
-      }
     }
     Expr.UnaryExpr(nodeId, pos, _, operand) => {
       writeNode(mutable out, checker, bodyInfo, nodeId, pos, "unary")
@@ -333,11 +407,6 @@ function writeExpression(
     Expr.AsyncExpr(nodeId, pos, operand) => {
       writeNode(mutable out, checker, bodyInfo, nodeId, pos, "async")
       writeExpression(mutable out, checker, bodyInfo, operand)
-    }
-    Expr.BinaryExpr(nodeId, pos, _, left, right) => {
-      writeNode(mutable out, checker, bodyInfo, nodeId, pos, "binary")
-      writeExpression(mutable out, checker, bodyInfo, left)
-      writeExpression(mutable out, checker, bodyInfo, right)
     }
     Expr.StructLit(nodeId, pos, _, _, fields, spread) => {
       writeNode(mutable out, checker, bodyInfo, nodeId, pos, "structlit")

@@ -9,6 +9,33 @@ import { holdArgument } from "narrac/emit/emitasyncspill"
 import * as Arrays from "std/array"
 
 export function runsCode(expression: Expr): bool uses alloc {
+  // The left side of a chain is read in a loop; only the other operands recurse.
+  let current = expression
+  while (true) {
+    match (current) {
+      Expr.FieldExpr(_, _, target, _) => {
+        current = target
+      }
+      Expr.IndexExpr(_, _, target, index) => {
+        if (runsCode(index)) {
+          return true
+        }
+        current = target
+      }
+      Expr.BinaryExpr(_, _, _, left, right) => {
+        if (runsCode(right)) {
+          return true
+        }
+        current = left
+      }
+      _ => {
+        return runsCodeAt(current)
+      }
+    }
+  }
+}
+
+function runsCodeAt(expression: Expr): bool uses alloc {
   // Calls, awaits, matches and blocks run code; reads and operators do not.
   return match (expression) {
     Expr.IntLit(_, _, _)
@@ -20,11 +47,8 @@ export function runsCode(expression: Expr): bool uses alloc {
       | Expr.ArrowExpr(_, _, _, _, _, _)
       | Expr.AsyncExpr(_, _, _)
       | Expr.TemplateParts(_, _, _) => false
-    Expr.FieldExpr(_, _, target, _) => runsCode(target)
     Expr.IsExpr(_, _, subject, _) => runsCode(subject)
-    Expr.IndexExpr(_, _, target, index) => runsCode(target) || runsCode(index)
     Expr.UnaryExpr(_, _, _, operand) => runsCode(operand)
-    Expr.BinaryExpr(_, _, _, left, right) => runsCode(left) || runsCode(right)
     Expr.TemplateLit(_, _, parts) => anyRunsCode(parts)
     Expr.ArrayLit(_, _, elements, _) => anyRunsCode(elements)
     _ => true
@@ -84,12 +108,22 @@ export function holdIndexes<W: EmitWalker>(
   mutable emitter: Emitter,
   target: Expr,
 ) uses alloc {
-  if (target is Expr.FieldExpr(_, _, base, _)) {
-    holdIndexes(walker, mutable emitter, base)
-  } else if (target is Expr.IndexExpr(_, _, base, index)) {
-    holdIndexes(walker, mutable emitter, base)
-    if (holdsBeforeValue(emitter, index)) {
-      holdArgument(walker, mutable emitter, index)
+  // Walk down to the root, then hold the indexes from the root out.
+  let indexes: Array<Expr> = []
+  let current = target
+  while (true) {
+    if (current is Expr.FieldExpr(_, _, base, _)) {
+      current = base
+    } else if (current is Expr.IndexExpr(_, _, base, index)) {
+      Arrays.push(mutable indexes, index)
+      current = base
+    } else {
+      break
+    }
+  }
+  for (let position = Arrays.length(indexes) - 1; position >= 0; position--) {
+    if (holdsBeforeValue(emitter, indexes[position])) {
+      holdArgument(walker, mutable emitter, indexes[position])
     }
   }
 }

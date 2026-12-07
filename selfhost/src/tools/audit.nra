@@ -6,7 +6,17 @@
 // The command reads the parsed files only; it does not check the package.
 import * as Modules from "narrac/driver/modules"
 import { Package } from "narrac/driver/modules"
-import { Decl, FuncDecl, Block, Stmt, Expr, MatchArm, findAttribute } from "narrac/syntax/ast"
+import {
+  Decl,
+  FuncDecl,
+  Block,
+  Stmt,
+  Expr,
+  MatchArm,
+  findAttribute,
+  collectChain,
+  findChainChild,
+} from "narrac/syntax/ast"
 import { writeType } from "narrac/tools/querysignature"
 import * as Int from "std/int"
 import * as Fs from "std/fs"
@@ -163,11 +173,24 @@ function auditStatement(
         auditExpression(mutable entries, file, owner, returned)
       }
     }
-    Stmt.IfStmt(_, condition, thenBlock, orElse) => {
-      auditExpression(mutable entries, file, owner, condition)
-      auditBlock(mutable entries, file, owner, thenBlock)
-      if (orElse is Some(elseStatement)) {
-        auditStatement(mutable entries, file, owner, elseStatement)
+    Stmt.IfStmt(_, _, _, _) => {
+      // An `else if` chain is read in a loop.
+      let current = statement
+      let isDone = false
+      while (!isDone) {
+        isDone = true
+        if (current is Stmt.IfStmt(_, condition, thenBlock, orElse)) {
+          auditExpression(mutable entries, file, owner, condition)
+          auditBlock(mutable entries, file, owner, thenBlock)
+          if (orElse is Some(elseStatement)) {
+            if (elseStatement is Stmt.IfStmt(_, _, _, _)) {
+              current = elseStatement
+              isDone = false
+            } else {
+              auditStatement(mutable entries, file, owner, elseStatement)
+            }
+          }
+        }
       }
     }
     Stmt.WhileStmt(_, _, condition, body) => {
@@ -195,6 +218,31 @@ function auditStatement(
   }
 }
 
+function auditChain(
+  mutable entries: Array<AuditEntry>,
+  file: string,
+  owner: string,
+  expression: Expr,
+) uses alloc {
+  // The base first, then what each link holds besides its child, from the innermost out.
+  const links = collectChain(expression)
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    auditExpression(mutable entries, file, owner, base)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => auditExpression(mutable entries, file, owner, index)
+      Expr.BinaryExpr(_, _, _, _, right) => auditExpression(mutable entries, file, owner, right)
+      Expr.CallExpr(_, _, _, _, arguments) => {
+        for (const argument of Arrays.values(arguments)) {
+          auditExpression(mutable entries, file, owner, argument.value)
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
 function auditExpression(
   mutable entries: Array<AuditEntry>,
   file: string,
@@ -210,29 +258,18 @@ function auditExpression(
       | Expr.Ident(_, _, _) => {}
     Expr.TemplateParts(_, _, _) => {}
     Expr.TemplateLit(_, _, parts) => auditExpressions(mutable entries, file, owner, parts)
-    Expr.FieldExpr(_, _, target, _) => auditExpression(mutable entries, file, owner, target)
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _) => auditChain(mutable entries, file, owner, expression)
     Expr.IsExpr(_, _, subject, _) => auditExpression(mutable entries, file, owner, subject)
-    Expr.IndexExpr(_, _, target, index) => {
-      auditExpression(mutable entries, file, owner, target)
-      auditExpression(mutable entries, file, owner, index)
-    }
     Expr.MapLit(_, _, _, keys, values) => {
       auditExpressions(mutable entries, file, owner, keys)
       auditExpressions(mutable entries, file, owner, values)
     }
-    Expr.CallExpr(_, _, callee, _, arguments) => {
-      auditExpression(mutable entries, file, owner, callee)
-      for (const argument of Arrays.values(arguments)) {
-        auditExpression(mutable entries, file, owner, argument.value)
-      }
-    }
     Expr.UnaryExpr(_, _, _, operand) => auditExpression(mutable entries, file, owner, operand)
     Expr.AwaitExpr(_, _, operand) => auditExpression(mutable entries, file, owner, operand)
     Expr.AsyncExpr(_, _, operand) => auditExpression(mutable entries, file, owner, operand)
-    Expr.BinaryExpr(_, _, _, left, right) => {
-      auditExpression(mutable entries, file, owner, left)
-      auditExpression(mutable entries, file, owner, right)
-    }
     Expr.StructLit(_, _, _, _, fields, spread) => {
       for (const field of Arrays.values(fields)) {
         auditExpression(mutable entries, file, owner, field.value)

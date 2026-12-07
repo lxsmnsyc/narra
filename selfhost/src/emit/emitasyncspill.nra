@@ -26,6 +26,39 @@ function plain(text: string): Code {
 }
 
 export function containsAwait(expression: Expr): bool uses alloc {
+  // The left side of a chain is read in a loop; only the other operands recurse.
+  let current = expression
+  while (true) {
+    match (current) {
+      Expr.FieldExpr(_, _, target, _) => {
+        current = target
+      }
+      Expr.IndexExpr(_, _, target, index) => {
+        if (containsAwait(index)) {
+          return true
+        }
+        current = target
+      }
+      Expr.BinaryExpr(_, _, _, left, right) => {
+        if (containsAwait(right)) {
+          return true
+        }
+        current = left
+      }
+      Expr.CallExpr(_, _, callee, _, arguments) => {
+        if (argumentsContainAwait(arguments)) {
+          return true
+        }
+        current = callee
+      }
+      _ => {
+        return containsAwaitAt(current)
+      }
+    }
+  }
+}
+
+function containsAwaitAt(expression: Expr): bool uses alloc {
   // An await of this body, not of an arrow or task written inside it; a block or
   // a match counts as holding one.
   return match (expression) {
@@ -40,15 +73,15 @@ export function containsAwait(expression: Expr): bool uses alloc {
       | Expr.AsyncExpr(_, _, _) => false
     Expr.TemplateParts(_, _, _) => false
     Expr.TemplateLit(_, _, parts) => anyContainsAwait(parts)
-    Expr.FieldExpr(_, _, target, _) => containsAwait(target)
     Expr.IsExpr(_, _, subject, _) => containsAwait(subject)
-    Expr.IndexExpr(_, _, target, index) => containsAwait(target) || containsAwait(index)
     Expr.UnaryExpr(_, _, _, operand) => containsAwait(operand)
-    Expr.BinaryExpr(_, _, _, left, right) => containsAwait(left) || containsAwait(right)
     Expr.ArrayLit(_, _, elements, _) => anyContainsAwait(elements)
     Expr.MapLit(_, _, _, keys, values) => anyContainsAwait(keys) || anyContainsAwait(values)
     Expr.StructLit(_, _, _, _, fields, spread) => fieldsContainAwait(fields, spread)
-    Expr.CallExpr(_, _, callee, _, arguments) => callContainsAwait(callee, arguments)
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _) => false
     Expr.MatchExpr(_, _, _, _) | Expr.BlockExpr(_, _, _) => true
   }
 }
@@ -76,10 +109,7 @@ function fieldsContainAwait(fields: Array<FieldInit>, spread: Option<Expr>): boo
   return false
 }
 
-function callContainsAwait(callee: Expr, arguments: Array<Arg>): bool uses alloc {
-  if (containsAwait(callee)) {
-    return true
-  }
+function argumentsContainAwait(arguments: Array<Arg>): bool uses alloc {
   for (const argument of Arrays.values(arguments)) {
     if (containsAwait(argument.value)) {
       return true

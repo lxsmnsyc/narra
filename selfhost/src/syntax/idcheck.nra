@@ -18,6 +18,8 @@ import {
   Pattern,
   Param,
   MatchArm,
+  collectChain,
+  findChainChild,
 } from "narrac/syntax/ast"
 import * as Arrays from "std/array"
 
@@ -122,11 +124,24 @@ function collectStatementIds(mutable ids: Array<int>, statement: Stmt) uses allo
         collectExpressionIds(mutable ids, returned)
       }
     }
-    Stmt.IfStmt(_, condition, thenBlock, orElse) => {
-      collectExpressionIds(mutable ids, condition)
-      collectBlockIds(mutable ids, thenBlock)
-      if (orElse is Some(elseStatement)) {
-        collectStatementIds(mutable ids, elseStatement)
+    Stmt.IfStmt(_, _, _, _) => {
+      // An `else if` chain is read in a loop.
+      let current = statement
+      let isDone = false
+      while (!isDone) {
+        isDone = true
+        if (current is Stmt.IfStmt(_, condition, thenBlock, orElse)) {
+          collectExpressionIds(mutable ids, condition)
+          collectBlockIds(mutable ids, thenBlock)
+          if (orElse is Some(elseStatement)) {
+            if (elseStatement is Stmt.IfStmt(_, _, _, _)) {
+              current = elseStatement
+              isDone = false
+            } else {
+              collectStatementIds(mutable ids, elseStatement)
+            }
+          }
+        }
       }
     }
     Stmt.WhileStmt(_, _, condition, body) => {
@@ -165,6 +180,40 @@ function collectStatementIds(mutable ids: Array<int>, statement: Stmt) uses allo
   }
 }
 
+function collectChainIds(mutable ids: Array<int>, expression: Expr) uses alloc {
+  // The links are numbered from the outermost in, then the base, then what each link holds
+  // besides its child, from the innermost out.
+  const links = collectChain(expression)
+  for (const link of Arrays.values(links)) {
+    Arrays.push(mutable ids, getLinkId(link))
+  }
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    collectExpressionIds(mutable ids, base)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => collectExpressionIds(mutable ids, index)
+      Expr.BinaryExpr(_, _, _, _, right) => collectExpressionIds(mutable ids, right)
+      Expr.CallExpr(_, _, _, _, arguments) => {
+        for (const argument of Arrays.values(arguments)) {
+          collectExpressionIds(mutable ids, argument.value)
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
+function getLinkId(link: Expr): int {
+  return match (link) {
+    Expr.FieldExpr(nodeId, _, _, _) => nodeId
+    Expr.IndexExpr(nodeId, _, _, _) => nodeId
+    Expr.CallExpr(nodeId, _, _, _, _) => nodeId
+    Expr.BinaryExpr(nodeId, _, _, _, _) => nodeId
+    _ => -1
+  }
+}
+
 export function collectExpressionIds(mutable ids: Array<int>, expression: Expr) uses alloc {
   match (expression) {
     Expr.IntLit(nodeId, _, _)
@@ -178,40 +227,23 @@ export function collectExpressionIds(mutable ids: Array<int>, expression: Expr) 
       collectExpressionListIds(mutable ids, parts)
     }
     Expr.Ident(nodeId, _, _) => Arrays.push(mutable ids, nodeId)
-    Expr.FieldExpr(nodeId, _, target, _) => {
-      Arrays.push(mutable ids, nodeId)
-      collectExpressionIds(mutable ids, target)
-    }
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _) => collectChainIds(mutable ids, expression)
     Expr.IsExpr(nodeId, _, subject, pattern) => {
       Arrays.push(mutable ids, nodeId)
       collectExpressionIds(mutable ids, subject)
       collectPatternIds(mutable ids, pattern)
-    }
-    Expr.IndexExpr(nodeId, _, target, index) => {
-      Arrays.push(mutable ids, nodeId)
-      collectExpressionIds(mutable ids, target)
-      collectExpressionIds(mutable ids, index)
     }
     Expr.MapLit(nodeId, _, _, keys, values) => {
       Arrays.push(mutable ids, nodeId)
       collectExpressionListIds(mutable ids, keys)
       collectExpressionListIds(mutable ids, values)
     }
-    Expr.CallExpr(nodeId, _, callee, _, arguments) => {
-      Arrays.push(mutable ids, nodeId)
-      collectExpressionIds(mutable ids, callee)
-      for (const argument of Arrays.values(arguments)) {
-        collectExpressionIds(mutable ids, argument.value)
-      }
-    }
     Expr.UnaryExpr(nodeId, _, _, operand) => {
       Arrays.push(mutable ids, nodeId)
       collectExpressionIds(mutable ids, operand)
-    }
-    Expr.BinaryExpr(nodeId, _, _, left, right) => {
-      Arrays.push(mutable ids, nodeId)
-      collectExpressionIds(mutable ids, left)
-      collectExpressionIds(mutable ids, right)
     }
     Expr.StructLit(nodeId, _, _, _, fields, spread) => {
       Arrays.push(mutable ids, nodeId)

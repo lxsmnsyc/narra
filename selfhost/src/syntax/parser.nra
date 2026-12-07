@@ -237,14 +237,13 @@ struct TraitLists {
   derived: Array<TypeExpr>
 }
 
-// The deepest tree the parser accepts, in units of stack. Every pass recurses
-// once per level of nesting and once per link of a chain, and a level takes
-// about twice the stack of a link, so a level costs NEST_COST units and a link
-// LINK_COST. The limit is well below the depth at which `check`, `fmt` and
-// `build` overflow an 8 MiB stack.
+// The deepest nesting the parser accepts, in units of stack. Every pass
+// recurses once per level of nesting, so a level costs NEST_COST units. A chain
+// (binary or logical operators, `else if`, calls, members, indexes) is walked in
+// a loop by every pass and costs nothing; an `if` used as a value costs a unit per `else if`.
+// The limit is well below the depth at which `check`, `fmt` and `build` overflow an 8 MiB stack.
 const MAX_DEPTH = 1600
 const NEST_COST = 2
-const LINK_COST = 1
 
 // Operator precedence, lowest first.
 const BINARY_LEVELS = [
@@ -430,6 +429,9 @@ function findHeaderLine(source: string): int {
 function finishFacts(parser: Parser, source: string): SourceFacts from parser uses alloc {
   let inTemplate: Set<string> = Sets.create()
   let dotUses: Map<string, Array<DotUse>> = Map {}
+  let slotOfName: Map<string, int> = Map {}
+  let slots: Array<Array<DotUse>> = []
+  let slotNames: Array<string> = []
   const count = Arrays.length(parser.tokens)
   for (const index of Ranges.upTo(count)) {
     const token = parser.tokens[index]
@@ -453,12 +455,18 @@ function finishFacts(parser: Parser, source: string): SourceFacts from parser us
     if (index + 2 < count && parser.tokens[index + 2].kind == TokenKind.TokIdent) {
       member = parser.tokens[index + 2].text
     }
-    let known: Array<DotUse> = []
-    if (dotUses[token.text] is Some(found)) {
-      known = copy(found)
+    // The uses of each name collect in one array, so a long run of uses is linear.
+    const use = DotUse { pos: getPos(token), member }
+    if (slotOfName[token.text] is Some(slot)) {
+      Arrays.push(mutable slots[slot], use)
+    } else {
+      slotOfName[token.text] = Arrays.length(slots)
+      Arrays.push(mutable slots, [use])
+      Arrays.push(mutable slotNames, token.text)
     }
-    Arrays.push(mutable known, DotUse { pos: getPos(token), member })
-    dotUses[token.text] = known
+  }
+  for (const slot of Ranges.upTo(Arrays.length(slots))) {
+    dotUses[slotNames[slot]] = copy(slots[slot])
   }
   // The `${}` parts of templates added their names while the parser read them.
   let referenced: Set<string> = copy(parser.facts.referenced)
@@ -581,7 +589,7 @@ function failNesting(mutable parser: Parser, startIndex: int) {
     mutable parser,
     pos,
     "E0048",
-    `this code is nested or chained too deeply: at most ${Int.toString(MAX_DEPTH / NEST_COST)} levels of nesting or ${Int.toString(MAX_DEPTH / LINK_COST)} links of a chain, fewer when both occur; split it into smaller parts`,
+    `this code is nested too deeply: at most ${Int.toString(MAX_DEPTH / NEST_COST)} levels of nesting; split it into smaller parts`,
   )
 }
 
@@ -602,14 +610,6 @@ function leaveNode(mutable parser: Parser, outerHeight: int, cost: int, startInd
   parser.height = height > outerHeight ? height : outerHeight
   if (parser.height > MAX_DEPTH && isOk(parser)) {
     failNesting(mutable parser, startIndex)
-  }
-}
-
-function growHeight(mutable parser: Parser) {
-  parser.height += LINK_COST
-  if (parser.height > MAX_DEPTH && isOk(parser)) {
-    const index = parser.index
-    failNesting(mutable parser, index)
   }
 }
 
@@ -3321,27 +3321,58 @@ function parseIf(mutable parser: Parser, cost: int): Stmt {
   return statement
 }
 
+struct IfBranch {
+  startIndex: int
+  pos: Pos
+  condition: Expr
+  thenBlock: Block
+}
+
 function parseIfBody(mutable parser: Parser): Stmt {
-  const pos = getPos(expect(mutable parser, SYMBOL_KEYWORD_IF))
-  expect(mutable parser, SYMBOL_LEFT_PAREN)
-  const condition = parseExpr(mutable parser)
-  expect(mutable parser, SYMBOL_RIGHT_PAREN)
-  const thenBlock = parseBlock(mutable parser)
-  const savedIndex = parser.index
-  skipNewlines(mutable parser)
-  if (isOk(parser) && accept(mutable parser, SYMBOL_KEYWORD_ELSE)) {
-    if (isAt(parser, SYMBOL_KEYWORD_IF)) {
-      // An `else if` is one more link of a chain.
-      const rest = parseIf(mutable parser, LINK_COST)
-      return Stmt.IfStmt(pos, condition, thenBlock, Some(rest))
-    }
-    const block = parseBlock(mutable parser)
+  // Every `else if` is read in this loop, so a long chain does not recurse.
+  let branches: Array<IfBranch> = []
+  let finalElse: Option<Stmt> = None
+  while (true) {
+    const startIndex = parser.index
+    const pos = getPos(expect(mutable parser, SYMBOL_KEYWORD_IF))
+    expect(mutable parser, SYMBOL_LEFT_PAREN)
+    const condition = parseExpr(mutable parser)
+    expect(mutable parser, SYMBOL_RIGHT_PAREN)
+    const thenBlock = parseBlock(mutable parser)
+    Arrays.push(mutable branches, IfBranch {
+      startIndex: startIndex,
+      pos: pos,
+      condition: condition,
+      thenBlock: thenBlock,
+    })
+    const savedIndex = parser.index
     skipNewlines(mutable parser)
-    return Stmt.IfStmt(pos, condition, thenBlock, Some(Stmt.BlockStmt(block)))
+    if (isOk(parser) && accept(mutable parser, SYMBOL_KEYWORD_ELSE)) {
+      if (isAt(parser, SYMBOL_KEYWORD_IF)) {
+        continue
+      }
+      const block = parseBlock(mutable parser)
+      skipNewlines(mutable parser)
+      finalElse = Some(Stmt.BlockStmt(block))
+      break
+    }
+    parser.index = savedIndex
+    skipNewlines(mutable parser)
+    break
   }
-  parser.index = savedIndex
-  skipNewlines(mutable parser)
-  return Stmt.IfStmt(pos, condition, thenBlock, None)
+  // Build the nested statements from the last branch to the first.
+  let index = Arrays.length(branches) - 1
+  let statement = Stmt.BlockStmt(createDummyBlock())
+  while (index >= 0) {
+    const branch = branches[index]
+    statement = Stmt.IfStmt(branch.pos, branch.condition, branch.thenBlock, finalElse)
+    if (index > 0 && parser.collector.enabled) {
+      noteKey(mutable parser, getPosKey("s", branch.pos), branch.startIndex)
+    }
+    finalElse = Some(statement)
+    index -= 1
+  }
+  return statement
 }
 
 // ---- Expressions
@@ -3463,7 +3494,6 @@ function parseBinary(mutable parser: Parser, level: int): Expr {
       const pattern = parsePattern(mutable parser)
       left = Expr.IsExpr(newId(mutable parser), getPos(token), left, pattern)
       noteExpr(mutable parser, startIndex, left)
-      growHeight(mutable parser)
       continue
     }
     if (token.kind != TokenKind.TokPunct) {
@@ -3515,7 +3545,6 @@ function parseBinary(mutable parser: Parser, level: int): Expr {
     const right = parseBinary(mutable parser, level + 1)
     left = Expr.BinaryExpr(newId(mutable parser), getPos(token), token.text, left, right)
     noteExpr(mutable parser, startIndex, left)
-    growHeight(mutable parser)
   }
   return left
 }
@@ -3726,7 +3755,6 @@ function parsePostfix(mutable parser: Parser, first: Expr, startIndex: int): Exp
     } else {
       return expression
     }
-    growHeight(mutable parser)
   }
   return expression
 }
@@ -3757,10 +3785,19 @@ function isTagName(parser: Parser, expression: Expr): bool {
 }
 
 function isNameChain(expression: Expr): bool {
-  return match (expression) {
-    Expr.Ident(_, _, _) => true
-    Expr.FieldExpr(_, _, target, _) => isNameChain(target)
-    _ => false
+  let current = expression
+  while (true) {
+    match (current) {
+      Expr.Ident(_, _, _) => {
+        return true
+      }
+      Expr.FieldExpr(_, _, target, _) => {
+        current = target
+      }
+      _ => {
+        return false
+      }
+    }
   }
 }
 
@@ -4132,7 +4169,11 @@ function parseIfExpr(mutable parser: Parser): Expr {
   }
   let elseBranch = createDummyExpr()
   if (isAt(parser, SYMBOL_KEYWORD_IF)) {
+    // An `if` used as a value nests each `else if` in the tree, so each branch counts a unit.
+    const startIndex = parser.index
+    const outerHeight = enterNode(mutable parser, 1)
     elseBranch = parseIfExpr(mutable parser)
+    leaveNode(mutable parser, outerHeight, 1, startIndex)
   } else {
     elseBranch = parseBlockExpr(mutable parser)
   }

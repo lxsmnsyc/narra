@@ -24,6 +24,8 @@ import {
   Expr,
   Pattern,
   isTaggedArguments,
+  collectChain,
+  findChainChild,
 } from "narrac/syntax/ast"
 import * as Arrays from "std/array"
 
@@ -516,13 +518,28 @@ function dumpStmt(mutable builder: StringBuilder, depth: int, statement: Stmt) u
         dumpExpr(mutable builder, depth + 1, returned)
       }
     }
-    Stmt.IfStmt(pos, condition, thenBlock, orElse) => {
-      writeNode(mutable builder, depth, "if", pos, "")
-      dumpExprSlot(mutable builder, depth + 1, "cond", Some(condition))
-      dumpBlockSlot(mutable builder, depth + 1, "then", Some(thenBlock))
-      if (orElse is Some(rest)) {
-        writeSlot(mutable builder, depth + 1, "else", "")
-        dumpStmt(mutable builder, depth + 2, rest)
+    Stmt.IfStmt(_, _, _, _) => {
+      // An `else if` chain is dumped in a loop, two levels deeper for each branch.
+      let current = statement
+      let currentDepth = depth
+      let isDone = false
+      while (!isDone) {
+        isDone = true
+        if (current is Stmt.IfStmt(pos, condition, thenBlock, orElse)) {
+          writeNode(mutable builder, currentDepth, "if", pos, "")
+          dumpExprSlot(mutable builder, currentDepth + 1, "cond", Some(condition))
+          dumpBlockSlot(mutable builder, currentDepth + 1, "then", Some(thenBlock))
+          if (orElse is Some(rest)) {
+            writeSlot(mutable builder, currentDepth + 1, "else", "")
+            if (rest is Stmt.IfStmt(_, _, _, _)) {
+              current = rest
+              currentDepth += 2
+              isDone = false
+            } else {
+              dumpStmt(mutable builder, currentDepth + 2, rest)
+            }
+          }
+        }
       }
     }
     Stmt.WhileStmt(pos, label, condition, body) => {
@@ -586,6 +603,78 @@ function dumpStmt(mutable builder: StringBuilder, depth: int, statement: Stmt) u
   }
 }
 
+function dumpChain(mutable builder: StringBuilder, depth: int, expression: Expr) uses alloc {
+  // The links are written from the outermost in, each with the slot that holds the next link,
+  // then the base, then the other slots of each link from the innermost out.
+  const links = collectChain(expression)
+  let depths: Array<int> = []
+  let currentDepth = depth
+  for (const link of Arrays.values(links)) {
+    Arrays.push(mutable depths, currentDepth)
+    match (link) {
+      Expr.FieldExpr(_, pos, _, name) => {
+        writeNode(mutable builder, currentDepth, "field-expr", pos, formatStringAttr("name", name))
+        currentDepth += 1
+      }
+      Expr.IndexExpr(_, pos, _, _) => {
+        writeNode(mutable builder, currentDepth, "index", pos, "")
+        writeSlot(mutable builder, currentDepth + 1, "target", "")
+        currentDepth += 2
+      }
+      Expr.CallExpr(_, pos, _, _, arguments) => {
+        writeNode(
+          mutable builder,
+          currentDepth,
+          "call",
+          pos,
+          formatFlag("tagged", isTaggedArguments(arguments)),
+        )
+        writeSlot(mutable builder, currentDepth + 1, "callee", "")
+        currentDepth += 2
+      }
+      Expr.BinaryExpr(_, pos, operator, _, _) => {
+        writeNode(mutable builder, currentDepth, "binary", pos, formatStringAttr("op", operator))
+        writeSlot(mutable builder, currentDepth + 1, "left", "")
+        currentDepth += 2
+      }
+      _ => {}
+    }
+  }
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    dumpExpr(mutable builder, currentDepth, base)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    const linkDepth = depths[position]
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => {
+        dumpExprSlot(mutable builder, linkDepth + 1, "index", Some(index))
+      }
+      Expr.CallExpr(_, _, _, typeArguments, arguments) => {
+        dumpTypesSlot(mutable builder, linkDepth + 1, "typeargs", "", typeArguments)
+        if (Arrays.length(arguments) > 0) {
+          writeSlot(mutable builder, linkDepth + 1, "args", "")
+          for (const argument of Arrays.values(arguments)) {
+            let nameAttr = ""
+            if (argument.name is Some(argumentName)) {
+              nameAttr = formatStringAttr("name", argumentName)
+            }
+            writeLine(
+              mutable builder,
+              linkDepth + 2,
+              `arg${nameAttr}${formatFlag("mutable", argument.isMutable)}`,
+            )
+            dumpExpr(mutable builder, linkDepth + 3, argument.value)
+          }
+        }
+      }
+      Expr.BinaryExpr(_, _, _, _, right) => {
+        dumpExprSlot(mutable builder, linkDepth + 1, "right", Some(right))
+      }
+      _ => {}
+    }
+  }
+}
+
 function dumpExpr(mutable builder: StringBuilder, depth: int, expression: Expr) uses alloc {
   match (expression) {
     Expr.IntLit(_, pos, text) => {
@@ -632,19 +721,14 @@ function dumpExpr(mutable builder: StringBuilder, depth: int, expression: Expr) 
     Expr.Ident(_, pos, name) => {
       writeNode(mutable builder, depth, "ident", pos, formatStringAttr("name", name))
     }
-    Expr.FieldExpr(_, pos, target, name) => {
-      writeNode(mutable builder, depth, "field-expr", pos, formatStringAttr("name", name))
-      dumpExpr(mutable builder, depth + 1, target)
-    }
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _) => dumpChain(mutable builder, depth, expression)
     Expr.IsExpr(_, pos, subject, pattern) => {
       writeNode(mutable builder, depth, "is", pos, "")
       dumpExprSlot(mutable builder, depth + 1, "subject", Some(subject))
       dumpPatternSlot(mutable builder, depth + 1, "pattern", Some(pattern))
-    }
-    Expr.IndexExpr(_, pos, target, index) => {
-      writeNode(mutable builder, depth, "index", pos, "")
-      dumpExprSlot(mutable builder, depth + 1, "target", Some(target))
-      dumpExprSlot(mutable builder, depth + 1, "index", Some(index))
     }
     Expr.MapLit(_, pos, typeArguments, keys, values) => {
       writeNode(mutable builder, depth, "map", pos, "")
@@ -656,40 +740,9 @@ function dumpExpr(mutable builder: StringBuilder, depth: int, expression: Expr) 
         index++
       }
     }
-    Expr.CallExpr(_, pos, callee, typeArguments, arguments) => {
-      writeNode(
-        mutable builder,
-        depth,
-        "call",
-        pos,
-        formatFlag("tagged", isTaggedArguments(arguments)),
-      )
-      dumpExprSlot(mutable builder, depth + 1, "callee", Some(callee))
-      dumpTypesSlot(mutable builder, depth + 1, "typeargs", "", typeArguments)
-      if (Arrays.length(arguments) > 0) {
-        writeSlot(mutable builder, depth + 1, "args", "")
-        for (const argument of Arrays.values(arguments)) {
-          let nameAttr = ""
-          if (argument.name is Some(argumentName)) {
-            nameAttr = formatStringAttr("name", argumentName)
-          }
-          writeLine(
-            mutable builder,
-            depth + 2,
-            `arg${nameAttr}${formatFlag("mutable", argument.isMutable)}`,
-          )
-          dumpExpr(mutable builder, depth + 3, argument.value)
-        }
-      }
-    }
     Expr.UnaryExpr(_, pos, operator, operand) => {
       writeNode(mutable builder, depth, "unary", pos, formatStringAttr("op", operator))
       dumpExpr(mutable builder, depth + 1, operand)
-    }
-    Expr.BinaryExpr(_, pos, operator, left, right) => {
-      writeNode(mutable builder, depth, "binary", pos, formatStringAttr("op", operator))
-      dumpExprSlot(mutable builder, depth + 1, "left", Some(left))
-      dumpExprSlot(mutable builder, depth + 1, "right", Some(right))
     }
     Expr.StructLit(_, pos, typeName, typeArguments, fields, spread) => {
       let typeAttr = ""

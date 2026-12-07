@@ -16,7 +16,6 @@ import {
   DistinctDecl,
   AliasDecl,
   Expr,
-  Arg,
   Pattern,
 } from "narrac/syntax/ast"
 import { quoteGo } from "narrac/syntax/parser"
@@ -340,20 +339,52 @@ export function writeDefaultValue(value: Expr): string uses alloc {
     Expr.CharLit(_, _, text) => `'${text}'`
     Expr.BoolLit(_, _, flag) => flag ? "true" : "false"
     Expr.Ident(_, _, name) => name
-    Expr.FieldExpr(_, _, target, name) => `${writeDefaultValue(target)}.${name}`
+    Expr.FieldExpr(_, _, _, _) | Expr.CallExpr(_, _, _, _, _) => writeDefaultChain(value)
     Expr.UnaryExpr(_, _, operator, operand) => `${operator}${writeDefaultValue(operand)}`
-    Expr.CallExpr(_, _, callee, _, arguments) => writeDefaultCall(callee, arguments)
     Expr.ArrayLit(_, _, elements, _) => writeDefaultArray(elements)
     _ => "..."
   }
 }
 
-function writeDefaultCall(callee: Expr, arguments: Array<Arg>): string uses alloc {
-  let parts: Array<string> = []
-  for (const argument of Arrays.values(arguments)) {
-    Arrays.push(mutable parts, writeDefaultValue(argument.value))
+function writeDefaultChain(value: Expr): string uses alloc {
+  // The members and calls on the way down are written after the text of what they start from.
+  let links: Array<Expr> = []
+  let current = value
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      Expr.FieldExpr(_, _, target, _) => {
+        Arrays.push(mutable links, current)
+        current = target
+      }
+      Expr.CallExpr(_, _, callee, _, _) => {
+        Arrays.push(mutable links, current)
+        current = callee
+      }
+      _ => {
+        isDone = true
+      }
+    }
   }
-  return `${writeDefaultValue(callee)}(${Str.join(parts, ", ")})`
+  let builder = Str.builder()
+  Str.append(mutable builder, writeDefaultValue(current))
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.FieldExpr(_, _, _, name) => {
+        Str.append(mutable builder, ".")
+        Str.append(mutable builder, name)
+      }
+      Expr.CallExpr(_, _, _, _, arguments) => {
+        let parts: Array<string> = []
+        for (const argument of Arrays.values(arguments)) {
+          Arrays.push(mutable parts, writeDefaultValue(argument.value))
+        }
+        Str.append(mutable builder, `(${Str.join(parts, ", ")})`)
+      }
+      _ => {}
+    }
+  }
+  return Str.build(builder)
 }
 
 function writeDefaultArray(elements: Array<Expr>): string uses alloc {

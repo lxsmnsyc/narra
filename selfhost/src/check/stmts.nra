@@ -21,6 +21,8 @@ import {
   Pattern,
   YieldBinding,
   LoopReference,
+  collectChain,
+  findChainChild,
 } from "narrac/syntax/ast"
 import { quoteGo } from "narrac/syntax/parser"
 import { findCForOpenPath, findWhileOpenPath, isPathEndingCall } from "narrac/check/pathends"
@@ -858,11 +860,23 @@ function statementEndsInReturn(checker: Checker, bodyIndex: int, statement: Stmt
 }
 
 function ifEndsInReturn(checker: Checker, bodyIndex: int, then: Block, orElse: Option<Stmt>): bool {
-  if (orElse is Some(other)) {
-    return endsInReturn(checker, bodyIndex, then) &&
-      statementEndsInReturn(checker, bodyIndex, other)
+  // The `else if` branches are read in a loop.
+  let currentThen = copy(then)
+  let currentElse = orElse
+  while (true) {
+    if (currentElse is Some(other)) {
+      if (!endsInReturn(checker, bodyIndex, currentThen)) {
+        return false
+      }
+      if (other is Stmt.IfStmt(_, _, nextThen, nextElse)) {
+        currentThen = copy(nextThen)
+        currentElse = nextElse
+        continue
+      }
+      return statementEndsInReturn(checker, bodyIndex, other)
+    }
+    return false
   }
-  return false
 }
 
 function matchEndsInReturn(checker: Checker, bodyIndex: int, expression: Expr): bool {
@@ -888,6 +902,11 @@ function matchEndsInReturn(checker: Checker, bodyIndex: int, expression: Expr): 
   return false
 }
 
+struct IfFacts {
+  subject: int
+  otherVariant: int
+}
+
 function checkIf<W: Walker>(
   mutable checker: Checker,
   walker: W,
@@ -895,6 +914,50 @@ function checkIf<W: Walker>(
   then: Block,
   orElse: Option<Stmt>,
 ) uses alloc {
+  // The `else if` branches are read in a loop. Each else part opens a scope that the whole chain
+  // closes at its end.
+  let openScopes = 0
+  let currentCondition = condition
+  let currentThen = copy(then)
+  let currentElse = orElse
+  while (true) {
+    const facts = checkIfBranch(mutable checker, walker, currentCondition, currentThen, currentElse)
+    if (currentElse is Some(other)) {
+      pushScope(mutable checker)
+      openScopes++
+      if (facts.otherVariant >= 0) {
+        setNarrowed(mutable checker, facts.subject, facts.otherVariant)
+      }
+      narrowByCondition(mutable checker, currentCondition, false)
+      if (other is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+        endExpressionNarrowing(mutable checker, nextCondition)
+        currentCondition = nextCondition
+        currentThen = copy(nextThen)
+        currentElse = nextElse
+        continue
+      }
+      checkStatement(mutable checker, walker, other)
+    } else if (diverges(checker, checker.body, currentThen)) {
+      if (facts.otherVariant >= 0) {
+        setNarrowed(mutable checker, facts.subject, facts.otherVariant)
+      }
+      narrowByCondition(mutable checker, currentCondition, false)
+    }
+    break
+  }
+  while (openScopes > 0) {
+    popScope(mutable checker)
+    openScopes--
+  }
+}
+
+function checkIfBranch<W: Walker>(
+  mutable checker: Checker,
+  walker: W,
+  condition: Expr,
+  then: Block,
+  orElse: Option<Stmt>,
+): IfFacts uses alloc {
   // A condition that is an `is` test may bind names for the then branch, and narrows
   // the subject in the branches when it is a `const` local.
   // The whole condition may be an `is` test, the only place that binds.
@@ -954,20 +1017,7 @@ function checkIf<W: Walker>(
       otherVariant = -1
     }
   }
-  if (orElse is Some(other)) {
-    pushScope(mutable checker)
-    if (otherVariant >= 0) {
-      setNarrowed(mutable checker, subject, otherVariant)
-    }
-    narrowByCondition(mutable checker, condition, false)
-    checkStatement(mutable checker, walker, other)
-    popScope(mutable checker)
-  } else if (diverges(checker, checker.body, then)) {
-    if (otherVariant >= 0) {
-      setNarrowed(mutable checker, subject, otherVariant)
-    }
-    narrowByCondition(mutable checker, condition, false)
-  }
+  return IfFacts { subject, otherVariant }
 }
 
 function checkWhile<W: Walker>(
@@ -1340,17 +1390,29 @@ function checkReferenceFor<W: Walker>(
 
 function findPlacePath(place: Expr): Array<string> uses alloc {
   // "[]" stands for an element: `game.players[0]` gives players, [].
-  return match (place) {
-    Expr.FieldExpr(_, _, target, name) => appendPath(findPlacePath(target), name)
-    Expr.IndexExpr(_, _, target, _) => appendPath(findPlacePath(target), "[]")
-    _ => []
+  let reversed: Array<string> = []
+  let current = place
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      Expr.FieldExpr(_, _, target, name) => {
+        Arrays.push(mutable reversed, name)
+        current = target
+      }
+      Expr.IndexExpr(_, _, target, _) => {
+        Arrays.push(mutable reversed, "[]")
+        current = target
+      }
+      _ => {
+        isDone = true
+      }
+    }
   }
-}
-
-function appendPath(path: Array<string>, segment: string): Array<string> from path uses alloc {
-  let longer = copy(path)
-  Arrays.push(mutable longer, segment)
-  return longer
+  let path: Array<string> = []
+  for (let position = Arrays.length(reversed) - 1; position >= 0; position--) {
+    Arrays.push(mutable path, reversed[position])
+  }
+  return path
 }
 
 function checkYield<W: Walker>(
@@ -1493,10 +1555,23 @@ function statementDiverges(checker: Checker, bodyIndex: int, statement: Stmt): b
 }
 
 function ifDiverges(checker: Checker, bodyIndex: int, then: Block, orElse: Option<Stmt>): bool {
-  if (orElse is Some(other)) {
-    return diverges(checker, bodyIndex, then) && statementDiverges(checker, bodyIndex, other)
+  // The `else if` branches are read in a loop.
+  let currentThen = copy(then)
+  let currentElse = orElse
+  while (true) {
+    if (currentElse is Some(other)) {
+      if (!diverges(checker, bodyIndex, currentThen)) {
+        return false
+      }
+      if (other is Stmt.IfStmt(_, _, nextThen, nextElse)) {
+        currentThen = copy(nextThen)
+        currentElse = nextElse
+        continue
+      }
+      return statementDiverges(checker, bodyIndex, other)
+    }
+    return false
   }
-  return false
 }
 
 function endLoopNarrowing(
@@ -1540,6 +1615,12 @@ struct ArmStep {
   calls: int // how many calls enclosed the step when it began
 }
 
+// The steps around a use, innermost first. Uses share their outer steps.
+enum ArmList {
+  Nil
+  Cons(step: ArmStep, parent: ArmList)
+}
+
 // One use of a local in a statement's expressions (Go's localUse). For a
 // mutable use, call is the id of the call it is an argument of; chain holds
 // the ids of the calls whose arguments contain the use.
@@ -1549,7 +1630,7 @@ struct LocalUse {
   kind: int
   call: int
   chain: Array<int>
-  arms: Array<ArmStep>
+  arms: ArmList
   order: int
   calleeOf: int // the call whose callee holds the use, or -1
   hoist: bool // the call can move to its own statement (Go's hoist)
@@ -1576,18 +1657,13 @@ function extendCalls(chain: Array<int>, callId: int): Array<int> uses alloc {
 }
 
 function extendArms(
-  arms: Array<ArmStep>,
+  arms: ArmList,
   node: int,
   arm: int,
   isMatch: bool,
   calls: int,
-): Array<ArmStep> from arms uses alloc {
-  let extended: Array<ArmStep> = []
-  for (const step of Arrays.values(arms)) {
-    Arrays.push(mutable extended, step)
-  }
-  Arrays.push(mutable extended, ArmStep { node, arm, isMatch, calls })
-  return extended
+): ArmList from arms uses alloc {
+  return ArmList.Cons(ArmStep { node, arm, isMatch, calls }, arms)
 }
 
 function addUse(
@@ -1597,7 +1673,7 @@ function addUse(
   kind: int,
   call: int,
   chain: Array<int>,
-  arms: Array<ArmStep>,
+  arms: ArmList,
 ) uses alloc {
   const order = Arrays.length(collector.found)
   const canHoist = collector.blocked == 0
@@ -1621,27 +1697,122 @@ function collectRootUse(
   kind: int,
   call: int,
   chain: Array<int>,
-  arms: Array<ArmStep>,
+  arms: ArmList,
 ) uses alloc {
-  // Walks the index expressions on the way.
-  match (expression) {
-    Expr.Ident(nodeId, pos, _) => {
-      if (getRef(checker, nodeId) is Ref.Local(local)) {
-        addUse(mutable collector, local, pos, kind, call, chain, arms)
+  // Walks the index expressions on the way: down to the root first, then the indexes from the
+  // innermost out.
+  let indexes: Array<Expr> = []
+  let current = expression
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      Expr.Ident(nodeId, pos, _) => {
+        if (getRef(checker, nodeId) is Ref.Local(local)) {
+          addUse(mutable collector, local, pos, kind, call, chain, arms)
+        }
+        isDone = true
+      }
+      Expr.FieldExpr(_, _, target, _) => {
+        if (findAssignedLocal(checker, current) >= 0) {
+          current = target
+        } else {
+          collectUses(checker, mutable collector, target, chain, arms)
+          isDone = true
+        }
+      }
+      Expr.IndexExpr(_, _, target, index) => {
+        Arrays.push(mutable indexes, index)
+        current = target
+      }
+      _ => {
+        collectUses(checker, mutable collector, current, chain, arms)
+        isDone = true
       }
     }
-    Expr.FieldExpr(_, _, target, _) => {
-      if (findAssignedLocal(checker, expression) >= 0) {
-        collectRootUse(checker, mutable collector, target, kind, call, chain, arms)
-      } else {
-        collectUses(checker, mutable collector, target, chain, arms)
+  }
+  for (let position = Arrays.length(indexes) - 1; position >= 0; position--) {
+    collectUses(checker, mutable collector, indexes[position], chain, arms)
+  }
+}
+
+function collectChainUses(
+  checker: Checker,
+  mutable collector: UseCollector,
+  expression: Expr,
+  chain: Array<int>,
+  arms: ArmList,
+) uses alloc {
+  // A chain is read in a loop: the base first, then each link from the innermost out. A logical
+  // operator opens a step for its left side, so the steps are worked out from the outermost in.
+  const links = collectChain(expression)
+  let armsOfLinks: Array<ArmList> = []
+  let currentArms = arms
+  for (const link of Arrays.values(links)) {
+    Arrays.push(mutable armsOfLinks, currentArms)
+    match (link) {
+      Expr.BinaryExpr(nodeId, _, operator, _, _) => {
+        if (operator == "&&" || operator == "||") {
+          currentArms = extendArms(currentArms, nodeId, 0, false, Arrays.length(chain))
+        }
       }
+      Expr.CallExpr(nodeId, _, _, _, _) => {
+        collector.calls[nodeId] = copy(link)
+      }
+      _ => {}
     }
-    Expr.IndexExpr(_, _, target, index) => {
-      collectRootUse(checker, mutable collector, target, kind, call, chain, arms)
-      collectUses(checker, mutable collector, index, chain, arms)
+  }
+  const first = Arrays.length(collector.found)
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    collectUses(checker, mutable collector, base, chain, currentArms)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    const linkArms = armsOfLinks[position]
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => collectUses(
+        checker,
+        mutable collector,
+        index,
+        chain,
+        linkArms,
+      )
+      Expr.BinaryExpr(nodeId, _, operator, _, right) => {
+        if (operator == "&&" || operator == "||") {
+          collector.blocked++
+          collectUses(
+            checker,
+            mutable collector,
+            right,
+            chain,
+            extendArms(linkArms, nodeId, 1, false, Arrays.length(chain)),
+          )
+          collector.blocked--
+        } else {
+          collectUses(checker, mutable collector, right, chain, linkArms)
+        }
+      }
+      Expr.CallExpr(nodeId, _, _, _, arguments) => {
+        // A mutable argument that is also the function called is reported by
+        // the closure check, so the callee's uses are marked.
+        const inner = extendCalls(chain, nodeId)
+        markCallee(mutable collector, first, nodeId)
+        for (const argument of Arrays.values(arguments)) {
+          if (argument.isMutable) {
+            collectRootUse(
+              checker,
+              mutable collector,
+              argument.value,
+              USE_MUTABLE,
+              nodeId,
+              inner,
+              linkArms,
+            )
+          } else {
+            collectUses(checker, mutable collector, argument.value, inner, linkArms)
+          }
+        }
+      }
+      _ => {}
     }
-    _ => collectUses(checker, mutable collector, expression, chain, arms)
   }
 }
 
@@ -1650,7 +1821,7 @@ function collectListUses(
   mutable collector: UseCollector,
   expressions: Array<Expr>,
   chain: Array<int>,
-  arms: Array<ArmStep>,
+  arms: ArmList,
 ) uses alloc {
   for (const expression of Arrays.values(expressions)) {
     collectUses(checker, mutable collector, expression, chain, arms)
@@ -1662,7 +1833,7 @@ function collectUses(
   mutable collector: UseCollector,
   expression: Expr,
   chain: Array<int>,
-  arms: Array<ArmStep>,
+  arms: ArmList,
 ) uses alloc {
   match (expression) {
     Expr.Ident(nodeId, pos, _) => {
@@ -1670,11 +1841,16 @@ function collectUses(
         addUse(mutable collector, local, pos, USE_READ, -1, chain, arms)
       }
     }
-    Expr.FieldExpr(_, _, target, _) => collectUses(checker, mutable collector, target, chain, arms)
-    Expr.IndexExpr(_, _, target, index) => {
-      collectUses(checker, mutable collector, target, chain, arms)
-      collectUses(checker, mutable collector, index, chain, arms)
-    }
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _) => collectChainUses(
+      checker,
+      mutable collector,
+      expression,
+      chain,
+      arms,
+    )
     Expr.IsExpr(_, _, subject, _) => collectUses(checker, mutable collector, subject, chain, arms)
     Expr.UnaryExpr(_, _, _, operand)
       | Expr.AwaitExpr(_, _, operand)
@@ -1685,54 +1861,6 @@ function collectUses(
       chain,
       arms,
     )
-    Expr.BinaryExpr(nodeId, _, operator, left, right) => {
-      if (operator == "&&" || operator == "||") {
-        // The left side is finished before the right side starts.
-        collectUses(
-          checker,
-          mutable collector,
-          left,
-          chain,
-          extendArms(arms, nodeId, 0, false, Arrays.length(chain)),
-        )
-        collector.blocked++
-        collectUses(
-          checker,
-          mutable collector,
-          right,
-          chain,
-          extendArms(arms, nodeId, 1, false, Arrays.length(chain)),
-        )
-        collector.blocked--
-      } else {
-        collectUses(checker, mutable collector, left, chain, arms)
-        collectUses(checker, mutable collector, right, chain, arms)
-      }
-    }
-    Expr.CallExpr(nodeId, _, callee, _, arguments) => {
-      // A mutable argument that is also the function called is reported by
-      // the closure check, so the callee's uses are marked.
-      const inner = extendCalls(chain, nodeId)
-      collector.calls[nodeId] = expression
-      const first = Arrays.length(collector.found)
-      collectUses(checker, mutable collector, callee, chain, arms)
-      markCallee(mutable collector, first, nodeId)
-      for (const argument of Arrays.values(arguments)) {
-        if (argument.isMutable) {
-          collectRootUse(
-            checker,
-            mutable collector,
-            argument.value,
-            USE_MUTABLE,
-            nodeId,
-            inner,
-            arms,
-          )
-        } else {
-          collectUses(checker, mutable collector, argument.value, inner, arms)
-        }
-      }
-    }
     Expr.TemplateLit(_, _, parts) => collectListUses(checker, mutable collector, parts, chain, arms)
     Expr.StructLit(_, _, _, _, fields, spread) => {
       for (const field of Arrays.values(fields)) {
@@ -1799,7 +1927,7 @@ function collectBlockUses(
   mutable collector: UseCollector,
   block: Block,
   chain: Array<int>,
-  arms: Array<ArmStep>,
+  arms: ArmList,
 ) uses alloc {
   // The statements run one after the other, so each has a step of its own.
   collector.blocks++
@@ -1817,7 +1945,7 @@ function collectStatementUses(
   mutable collector: UseCollector,
   statement: Stmt,
   chain: Array<int>,
-  arms: Array<ArmStep>,
+  arms: ArmList,
 ) uses alloc {
   match (statement) {
     Stmt.BlockStmt(block) => collectBlockUses(checker, mutable collector, block, chain, arms)
@@ -1839,32 +1967,42 @@ function collectStatementUses(
       }
     }
     Stmt.IfStmt(_, condition, then, orElse) => {
-      // The condition is finished before the branches start.
-      collector.blocks++
-      const stepNode = -collector.blocks
-      collectUses(
-        checker,
-        mutable collector,
-        condition,
-        chain,
-        extendArms(arms, stepNode, 0, false, Arrays.length(chain)),
-      )
-      collectBlockUses(
-        checker,
-        mutable collector,
-        then,
-        chain,
-        extendArms(arms, stepNode, 1, false, Arrays.length(chain)),
-      )
-      // The two branches never run together.
-      if (orElse is Some(other)) {
-        collectStatementUses(
+      // The `else if` branches are read in a loop.
+      let currentArms = arms
+      let currentCondition = condition
+      let currentThen = copy(then)
+      let currentElse = orElse
+      while (true) {
+        // The condition is finished before the branches start.
+        collector.blocks++
+        const stepNode = -collector.blocks
+        collectUses(
           checker,
           mutable collector,
-          other,
+          currentCondition,
           chain,
-          extendArms(arms, stepNode, 2, false, Arrays.length(chain)),
+          extendArms(currentArms, stepNode, 0, false, Arrays.length(chain)),
         )
+        collectBlockUses(
+          checker,
+          mutable collector,
+          currentThen,
+          chain,
+          extendArms(currentArms, stepNode, 1, false, Arrays.length(chain)),
+        )
+        // The two branches never run together.
+        if (currentElse is Some(other)) {
+          const elseArms = extendArms(currentArms, stepNode, 2, false, Arrays.length(chain))
+          if (other is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+            currentArms = copy(elseArms)
+            currentCondition = nextCondition
+            currentThen = copy(nextThen)
+            currentElse = nextElse
+            continue
+          }
+          collectStatementUses(checker, mutable collector, other, chain, elseArms)
+        }
+        break
       }
     }
     Stmt.WhileStmt(_, _, condition, body) => {
@@ -1958,32 +2096,72 @@ function isInsideCall(use: LocalUse, callId: int): bool {
     if (use.chain[i] != callId) {
       continue
     }
-    for (const step of Arrays.values(use.arms)) {
-      if (step.isMatch && step.calls > i) {
+    let current = use.arms
+    while (true) {
+      match (current) {
+        ArmList.Cons(step, parent) => {
+          if (step.isMatch && step.calls > i) {
+            return false
+          }
+          current = parent
+        }
+        ArmList.Nil => {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+function inDifferentArms(first: ArmList, second: ArmList): bool {
+  // The arm taken at each node of the first list, then the second list is checked against it.
+  let armOfNode: Map<int, int> = Map {}
+  let current = first
+  let isDone = false
+  while (!isDone) {
+    match (current) {
+      ArmList.Cons(step, parent) => {
+        armOfNode[step.node] = step.arm
+        current = parent
+      }
+      ArmList.Nil => {
+        isDone = true
+      }
+    }
+  }
+  current = second
+  while (true) {
+    match (current) {
+      ArmList.Cons(step, parent) => {
+        if (armOfNode[step.node] is Some(arm)) {
+          if (arm != step.arm) {
+            return true
+          }
+        }
+        current = parent
+      }
+      ArmList.Nil => {
         return false
       }
     }
-    return true
   }
-  return false
-}
-
-function inDifferentArms(first: Array<ArmStep>, second: Array<ArmStep>): bool {
-  for (const left of Arrays.values(first)) {
-    for (const right of Arrays.values(second)) {
-      if (left.node == right.node && left.arm != right.arm) {
-        return true
-      }
-    }
-  }
-  return false
 }
 
 function findCallStart(expression: Expr): Pos {
-  return match (expression) {
-    Expr.FieldExpr(_, _, target, _) | Expr.IndexExpr(_, _, target, _) => findCallStart(target)
-    Expr.CallExpr(_, _, callee, _, _) => findCallStart(callee)
-    _ => getExpressionPos(expression)
+  let current = expression
+  while (true) {
+    match (current) {
+      Expr.FieldExpr(_, _, target, _) | Expr.IndexExpr(_, _, target, _) => {
+        current = target
+      }
+      Expr.CallExpr(_, _, callee, _, _) => {
+        current = callee
+      }
+      _ => {
+        return getExpressionPos(current)
+      }
+    }
   }
 }
 
@@ -2083,7 +2261,7 @@ function checkMutableConflicts(mutable checker: Checker, statement: Stmt) uses a
   let collector = UseCollector { found: [], blocks: 0, calls: Map {}, blocked: 0 }
   let isFixable = true
   const noCalls: Array<int> = []
-  const noArms: Array<ArmStep> = []
+  const noArms = ArmList.Nil
   match (statement) {
     Stmt.VarStmt(_, _, _, _, _, _, value) => collectUses(
       checker,
@@ -2129,11 +2307,17 @@ function checkMutableConflicts(mutable checker: Checker, statement: Stmt) uses a
     _ => {}
   }
   let reported: Array<int> = []
+  let mutableUses: Array<LocalUse> = []
+  for (const use of Arrays.values(collector.found)) {
+    if (use.kind == USE_MUTABLE) {
+      Arrays.push(mutable mutableUses, copy(use))
+    }
+  }
   for (const use of Arrays.values(collector.found)) {
     if (chainHas(reported, use.local)) {
       continue
     }
-    for (const other of Arrays.values(collector.found)) {
+    for (const other of Arrays.values(mutableUses)) {
       if (other.order == use.order || other.local != use.local || other.kind != USE_MUTABLE) {
         continue
       }

@@ -415,10 +415,23 @@ function scanStatement(
       }
     }
     Stmt.IfStmt(_, condition, then, orElse) => {
-      scanExpression(mutable checker, mutable scan, condition)
-      scanBlock(mutable checker, mutable scan, then)
-      if (orElse is Some(otherwise)) {
-        scanStatement(mutable checker, mutable scan, otherwise)
+      // The `else if` branches are read in a loop.
+      let currentCondition = condition
+      let currentThen = copy(then)
+      let currentElse = orElse
+      while (true) {
+        scanExpression(mutable checker, mutable scan, currentCondition)
+        scanBlock(mutable checker, mutable scan, currentThen)
+        if (currentElse is Some(other)) {
+          if (other is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+            currentCondition = nextCondition
+            currentThen = copy(nextThen)
+            currentElse = nextElse
+            continue
+          }
+          scanStatement(mutable checker, mutable scan, other)
+        }
+        break
       }
     }
     Stmt.WhileStmt(_, _, condition, body) => {
@@ -495,6 +508,47 @@ function scanExpressions(
   }
 }
 
+function scanBinaryChain(
+  mutable checker: Checker,
+  mutable scan: BodyScan,
+  expression: Expr,
+) uses alloc {
+  // The left side of a chain is read in a loop; each right operand is read after the base.
+  let rights: Array<Expr> = []
+  let current = expression
+  while (true) {
+    if (current is Expr.BinaryExpr(_, pos, operator, left, right)) {
+      if (operator == "==" || operator == "!=") {
+        const operandType = copy(readType(checker, scan.body, getExpressionId(left)))
+        let seen: Set<string> = Sets.create()
+        const implementation = findUserImplementation(
+          checker,
+          operandType,
+          "Equatable",
+          mutable seen,
+        )
+        if (implementation != "") {
+          reportBody(
+            mutable checker,
+            mutable scan,
+            pos,
+            `compares with ${operator}, which runs the user implement block of Equatable for ${implementation}`,
+          )
+          return
+        }
+      }
+      Arrays.push(mutable rights, right)
+      current = left
+    } else {
+      break
+    }
+  }
+  scanExpression(mutable checker, mutable scan, current)
+  for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+    scanExpression(mutable checker, mutable scan, rights[position])
+  }
+}
+
 function scanExpression(
   mutable checker: Checker,
   mutable scan: BodyScan,
@@ -551,29 +605,7 @@ function scanExpression(
     Expr.UnaryExpr(_, _, _, operand) => scanExpression(mutable checker, mutable scan, operand)
     Expr.AwaitExpr(_, _, operand) => scanExpression(mutable checker, mutable scan, operand)
     Expr.AsyncExpr(_, _, operand) => scanExpression(mutable checker, mutable scan, operand)
-    Expr.BinaryExpr(_, pos, operator, left, right) => {
-      if (operator == "==" || operator == "!=") {
-        const operandType = copy(readType(checker, scan.body, getExpressionId(left)))
-        let seen: Set<string> = Sets.create()
-        const implementation = findUserImplementation(
-          checker,
-          operandType,
-          "Equatable",
-          mutable seen,
-        )
-        if (implementation != "") {
-          reportBody(
-            mutable checker,
-            mutable scan,
-            pos,
-            `compares with ${operator}, which runs the user implement block of Equatable for ${implementation}`,
-          )
-          return
-        }
-      }
-      scanExpression(mutable checker, mutable scan, left)
-      scanExpression(mutable checker, mutable scan, right)
-    }
+    Expr.BinaryExpr(_, _, _, _, _) => scanBinaryChain(mutable checker, mutable scan, expression)
     Expr.StructLit(_, _, _, _, fields, spread) => {
       if (spread is Some(base)) {
         scanExpression(mutable checker, mutable scan, base)

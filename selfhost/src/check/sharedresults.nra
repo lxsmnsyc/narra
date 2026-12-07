@@ -21,6 +21,8 @@ import {
   Param,
   TypeExpr,
   Pattern,
+  collectChain,
+  findChainChild,
 } from "narrac/syntax/ast"
 import { Type, typeKey } from "narrac/check/types"
 import {
@@ -305,13 +307,17 @@ function bindPattern(
 
 function findRootLocal(checker: Checker, place: Expr): int {
   // The local at the root of a place such as `a.items[0]`.
-  if (place is Expr.FieldExpr(_, _, target, _)) {
-    return findRootLocal(checker, target)
+  let current = place
+  while (true) {
+    if (current is Expr.FieldExpr(_, _, target, _)) {
+      current = target
+    } else if (current is Expr.IndexExpr(_, _, target, _)) {
+      current = target
+    } else {
+      break
+    }
   }
-  if (place is Expr.IndexExpr(_, _, target, _)) {
-    return findRootLocal(checker, target)
-  }
-  if (place is Expr.Ident(nodeId, _, _)) {
+  if (current is Expr.Ident(nodeId, _, _)) {
     if (getRef(checker, nodeId) is Ref.Local(index)) {
       return index
     }
@@ -362,10 +368,23 @@ function walkStatement(checker: Checker, mutable facts: SharingFacts, statement:
       }
     }
     Stmt.IfStmt(_, condition, then, orElse) => {
-      walkExpression(checker, mutable facts, condition)
-      walkBlock(checker, mutable facts, then)
-      if (orElse is Some(other)) {
-        walkStatement(checker, mutable facts, other)
+      // The `else if` branches are read in a loop.
+      let currentCondition = condition
+      let currentThen = copy(then)
+      let currentElse = orElse
+      while (true) {
+        walkExpression(checker, mutable facts, currentCondition)
+        walkBlock(checker, mutable facts, currentThen)
+        if (currentElse is Some(other)) {
+          if (other is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+            currentCondition = nextCondition
+            currentThen = copy(nextThen)
+            currentElse = nextElse
+            continue
+          }
+          walkStatement(checker, mutable facts, other)
+        }
+        break
       }
     }
     Stmt.WhileStmt(_, _, condition, body) => {
@@ -413,6 +432,27 @@ function walkExpressions(
   }
 }
 
+function walkChain(checker: Checker, mutable facts: SharingFacts, expression: Expr) uses alloc {
+  // The base first, then the rest of each link from the innermost out.
+  const links = collectChain(expression)
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    walkExpression(checker, mutable facts, base)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => walkExpression(checker, mutable facts, index)
+      Expr.BinaryExpr(_, _, _, _, right) => walkExpression(checker, mutable facts, right)
+      Expr.CallExpr(_, _, _, _, arguments) => {
+        for (const argument of Arrays.values(arguments)) {
+          walkExpression(checker, mutable facts, argument.value)
+        }
+        noteMutableArguments(checker, mutable facts, arguments)
+      }
+      _ => {}
+    }
+  }
+}
+
 function walkExpression(
   checker: Checker,
   mutable facts: SharingFacts,
@@ -420,25 +460,17 @@ function walkExpression(
 ) uses alloc {
   match (expression) {
     Expr.TemplateLit(_, _, parts) => walkExpressions(checker, mutable facts, parts)
-    Expr.FieldExpr(_, _, target, _) => walkExpression(checker, mutable facts, target)
+    Expr.FieldExpr(_, _, _, _)
+      | Expr.IndexExpr(_, _, _, _)
+      | Expr.BinaryExpr(_, _, _, _, _)
+      | Expr.CallExpr(_, _, _, _, _) => walkChain(checker, mutable facts, expression)
     Expr.IsExpr(_, _, subject, pattern) => {
       walkExpression(checker, mutable facts, subject)
       bindPattern(checker, mutable facts, pattern, subject)
     }
-    Expr.IndexExpr(_, _, target, index) => {
-      walkExpression(checker, mutable facts, target)
-      walkExpression(checker, mutable facts, index)
-    }
     Expr.MapLit(_, _, _, keys, values) => {
       walkExpressions(checker, mutable facts, keys)
       walkExpressions(checker, mutable facts, values)
-    }
-    Expr.CallExpr(_, _, callee, _, arguments) => {
-      walkExpression(checker, mutable facts, callee)
-      for (const argument of Arrays.values(arguments)) {
-        walkExpression(checker, mutable facts, argument.value)
-      }
-      noteMutableArguments(checker, mutable facts, arguments)
     }
     Expr.UnaryExpr(_, _, _, operand) => walkExpression(checker, mutable facts, operand)
     Expr.AwaitExpr(_, _, operand) => walkExpression(checker, mutable facts, operand)
@@ -458,10 +490,6 @@ function walkExpression(
       } else {
         walkExpression(checker, mutable facts, operand)
       }
-    }
-    Expr.BinaryExpr(_, _, _, left, right) => {
-      walkExpression(checker, mutable facts, left)
-      walkExpression(checker, mutable facts, right)
     }
     Expr.StructLit(_, _, _, _, fields, spread) => {
       for (const field of Arrays.values(fields)) {
@@ -770,20 +798,52 @@ function collectShared(
   mutable query: SharingQuery,
   expression: Expr,
 ) uses alloc {
-  // A value whose type holds no tracked value shares nothing.
-  if (getNodeType(checker, getExpressionId(expression)) is Some(type)) {
-    if (!canShareType(checker, type)) {
-      return
+  // The members, indexes and operators of a chain are read in a loop: the left operands of the
+  // operators are collected first, and the right ones follow.
+  let rights: Array<Expr> = []
+  let current = expression
+  let isDone = false
+  while (!isDone) {
+    // A value whose type holds no tracked value shares nothing.
+    if (getNodeType(checker, getExpressionId(current)) is Some(type)) {
+      if (!canShareType(checker, type)) {
+        break
+      }
+    }
+    match (current) {
+      Expr.FieldExpr(_, _, target, _) => {
+        current = target
+      }
+      Expr.IndexExpr(_, _, target, _) => {
+        current = target
+      }
+      Expr.BinaryExpr(_, _, _, left, right) => {
+        Arrays.push(mutable rights, right)
+        current = left
+      }
+      _ => {
+        collectSharedNode(checker, facts, mutable query, current)
+        isDone = true
+      }
     }
   }
+  for (let position = Arrays.length(rights) - 1; position >= 0; position--) {
+    collectShared(checker, facts, mutable query, rights[position])
+  }
+}
+
+function collectSharedNode(
+  checker: Checker,
+  facts: SharingFacts,
+  mutable query: SharingQuery,
+  expression: Expr,
+) uses alloc {
   match (expression) {
     Expr.Ident(nodeId, _, _) => {
       if (getRef(checker, nodeId) is Ref.Local(local)) {
         followLocal(checker, facts, mutable query, local)
       }
     }
-    Expr.FieldExpr(_, _, target, _) => collectShared(checker, facts, mutable query, target)
-    Expr.IndexExpr(_, _, target, _) => collectShared(checker, facts, mutable query, target)
     Expr.CallExpr(nodeId, _, _, _, arguments) => {
       if (getRef(checker, nodeId) is Ref.Constructor(_, _)) {
         // A payload keeps its values.
@@ -834,10 +894,6 @@ function collectShared(
           collectShared(checker, facts, mutable query, site.value)
         }
       }
-    }
-    Expr.BinaryExpr(_, _, _, left, right) => {
-      collectShared(checker, facts, mutable query, left)
-      collectShared(checker, facts, mutable query, right)
     }
     Expr.UnaryExpr(_, _, _, operand) => collectShared(checker, facts, mutable query, operand)
     Expr.AwaitExpr(_, _, operand) => {
@@ -1089,19 +1145,15 @@ function buildCopyFix(checker: Checker, value: Expr): Array<Fix> from checker us
   return []
 }
 
-export function findExpressionStart(expression: Expr): Pos {
+export function findExpressionStart(expression: Expr): Pos uses alloc {
   // The first character of the expression: `a.b[0]` starts at `a`.
-  if (expression is Expr.FieldExpr(_, _, target, _)) {
-    return findExpressionStart(target)
+  let current = expression
+  while (true) {
+    if (findChainChild(current) is Some(next)) {
+      current = next
+    } else {
+      break
+    }
   }
-  if (expression is Expr.IndexExpr(_, _, target, _)) {
-    return findExpressionStart(target)
-  }
-  if (expression is Expr.CallExpr(_, _, callee, _, _)) {
-    return findExpressionStart(callee)
-  }
-  if (expression is Expr.BinaryExpr(_, _, _, left, _)) {
-    return findExpressionStart(left)
-  }
-  return getExpressionPos(expression)
+  return getExpressionPos(current)
 }

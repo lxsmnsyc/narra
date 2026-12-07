@@ -33,6 +33,8 @@ import {
   FieldInit,
   Param,
   findAttribute,
+  collectChain,
+  findChainChild,
 } from "narrac/syntax/ast"
 import { checkTrusted } from "narrac/check/unsafecode"
 import { writeTypeEffects } from "narrac/check/typeuses"
@@ -435,11 +437,22 @@ function walkGeneratorRun(
 
 function describeCallTarget(expression: Expr): string uses alloc {
   // The name a call or a generator is written with: `first`, `Ptr.read`, `g`.
-  return match (expression) {
-    Expr.Ident(_, _, name) => name
-    Expr.FieldExpr(_, _, Expr.Ident(_, _, alias), name) => `${alias}.${name}`
-    Expr.CallExpr(_, _, callee, _, _) => describeCallTarget(callee)
-    _ => ""
+  let current = expression
+  while (true) {
+    match (current) {
+      Expr.Ident(_, _, name) => {
+        return name
+      }
+      Expr.FieldExpr(_, _, Expr.Ident(_, _, alias), name) => {
+        return `${alias}.${name}`
+      }
+      Expr.CallExpr(_, _, callee, _, _) => {
+        current = callee
+      }
+      _ => {
+        return ""
+      }
+    }
   }
 }
 
@@ -928,18 +941,23 @@ function findSourceCall(
   state: EffectState,
   expression: Expr,
 ): Option<Expr> from expression uses alloc {
-  return copy(
-    match (expression) {
-      Expr.CallExpr(_, _, _, _, _) => Some(expression)
-      Expr.IndexExpr(_, _, target, _) | Expr.FieldExpr(_, _, target, _) => findSourceCall(
-        checker,
-        state,
-        target,
-      )
-      Expr.Ident(nodeId, _, _) => findLocalSource(checker, state, nodeId)
-      _ => None
-    },
-  )
+  let current = expression
+  while (true) {
+    match (current) {
+      Expr.CallExpr(_, _, _, _, _) => {
+        return Some(current)
+      }
+      Expr.IndexExpr(_, _, target, _) | Expr.FieldExpr(_, _, target, _) => {
+        current = target
+      }
+      Expr.Ident(nodeId, _, _) => {
+        return copy(findLocalSource(checker, state, nodeId))
+      }
+      _ => {
+        return None
+      }
+    }
+  }
 }
 
 function findLocalSource(
@@ -1052,10 +1070,23 @@ function walkStatement(
       }
     }
     Stmt.IfStmt(_, condition, then, orElse) => {
-      walkExpression(mutable checker, mutable state, mutable out, condition)
-      walkBlock(mutable checker, mutable state, mutable out, then)
-      if (orElse is Some(other)) {
-        walkStatement(mutable checker, mutable state, mutable out, other)
+      // The `else if` branches are read in a loop.
+      let currentCondition = condition
+      let currentThen = copy(then)
+      let currentElse = orElse
+      while (true) {
+        walkExpression(mutable checker, mutable state, mutable out, currentCondition)
+        walkBlock(mutable checker, mutable state, mutable out, currentThen)
+        if (currentElse is Some(other)) {
+          if (other is Stmt.IfStmt(_, nextCondition, nextThen, nextElse)) {
+            currentCondition = nextCondition
+            currentThen = copy(nextThen)
+            currentElse = nextElse
+            continue
+          }
+          walkStatement(mutable checker, mutable state, mutable out, other)
+        }
+        break
       }
     }
     Stmt.WhileStmt(_, _, condition, body) => {
@@ -1145,12 +1176,7 @@ function walkAssignTarget(
   walkExpression(mutable checker, mutable state, mutable out, target)
 }
 
-function walkExpression(
-  mutable checker: Checker,
-  mutable state: EffectState,
-  mutable out: Array<Effect>,
-  expression: Expr,
-) uses alloc {
+function recordValue(mutable state: EffectState, expression: Expr) uses alloc {
   // Only bodies with a function store read the recorded values
   if (state.report && state.body >= 0 && state.storeBodies[state.body]) {
     // The list keeps a copy, so the parts walked below stay unshared.
@@ -1163,6 +1189,62 @@ function walkExpression(
       Arrays.push(mutable state.valueLists, [recorded])
     }
   }
+}
+
+function walkChain(
+  mutable checker: Checker,
+  mutable state: EffectState,
+  mutable out: Array<Effect>,
+  expression: Expr,
+) uses alloc {
+  // A chain is walked in a loop: each link is recorded from the outermost in, then the base is
+  // walked, then the rest of each link from the innermost out.
+  const links = collectChain(expression)
+  for (const link of Arrays.values(links)) {
+    recordValue(mutable state, link)
+  }
+  if (findChainChild(links[Arrays.length(links) - 1]) is Some(base)) {
+    walkExpression(mutable checker, mutable state, mutable out, base)
+  }
+  for (let position = Arrays.length(links) - 1; position >= 0; position--) {
+    match (links[position]) {
+      Expr.IndexExpr(_, _, _, index) => walkExpression(
+        mutable checker,
+        mutable state,
+        mutable out,
+        index,
+      )
+      Expr.BinaryExpr(nodeId, pos, operator, _, right) => {
+        walkExpression(mutable checker, mutable state, mutable out, right)
+        if (operator == "+" && findNodeType(checker, state.body, nodeId) is Some(Type.TStr)) {
+          addEffect(mutable out, "alloc", pos, "string +")
+        }
+      }
+      Expr.CallExpr(nodeId, pos, callee, _, arguments) => walkCall(
+        mutable checker,
+        mutable state,
+        mutable out,
+        nodeId,
+        pos,
+        callee,
+        arguments,
+      )
+      _ => {}
+    }
+  }
+}
+
+function walkExpression(
+  mutable checker: Checker,
+  mutable state: EffectState,
+  mutable out: Array<Effect>,
+  expression: Expr,
+) uses alloc {
+  if (findChainChild(expression) is Some(_)) {
+    walkChain(mutable checker, mutable state, mutable out, expression)
+    return
+  }
+  recordValue(mutable state, expression)
   match (expression) {
     Expr.TemplateLit(_, pos, parts) => {
       for (const part of Arrays.values(parts)) {
@@ -1172,22 +1254,12 @@ function walkExpression(
         addEffect(mutable out, "alloc", pos, "template string")
       }
     }
-    Expr.FieldExpr(_, _, target, _) => walkExpression(
-      mutable checker,
-      mutable state,
-      mutable out,
-      target,
-    )
     Expr.IsExpr(_, _, subject, _) => walkExpression(
       mutable checker,
       mutable state,
       mutable out,
       subject,
     )
-    Expr.IndexExpr(_, _, target, index) => {
-      walkExpression(mutable checker, mutable state, mutable out, target)
-      walkExpression(mutable checker, mutable state, mutable out, index)
-    }
     Expr.MapLit(_, pos, _, keys, values) => {
       for (const index of Ranges.between(0, Arrays.length(keys))) {
         walkExpression(mutable checker, mutable state, mutable out, keys[index])
@@ -1202,13 +1274,6 @@ function walkExpression(
       mutable out,
       operand,
     )
-    Expr.BinaryExpr(nodeId, pos, operator, left, right) => {
-      walkExpression(mutable checker, mutable state, mutable out, left)
-      walkExpression(mutable checker, mutable state, mutable out, right)
-      if (operator == "+" && findNodeType(checker, state.body, nodeId) is Some(Type.TStr)) {
-        addEffect(mutable out, "alloc", pos, "string +")
-      }
-    }
     Expr.StructLit(nodeId, pos, _, _, fields, spread) => {
       for (const field of Arrays.values(fields)) {
         walkExpression(mutable checker, mutable state, mutable out, field.value)
@@ -1258,15 +1323,6 @@ function walkExpression(
       }
       state.arrows[nodeId] = inner
     }
-    Expr.CallExpr(nodeId, pos, callee, _, arguments) => walkCall(
-      mutable checker,
-      mutable state,
-      mutable out,
-      nodeId,
-      pos,
-      callee,
-      arguments,
-    )
     _ => {}
   }
 }
@@ -1301,7 +1357,7 @@ function walkCall(
   callee: Expr,
   arguments: Array<Arg>,
 ) uses alloc {
-  walkExpression(mutable checker, mutable state, mutable out, callee)
+  // The caller has walked the callee.
   for (const argument of Arrays.values(arguments)) {
     walkExpression(mutable checker, mutable state, mutable out, argument.value)
   }

@@ -1,6 +1,6 @@
 # chain-iteration outcome
 
-Status: done, pending fresh review.
+Status: done, review findings fixed (async chains, fmt of long chains), pending fresh review.
 
 ## Done
 
@@ -16,13 +16,14 @@ Status: done, pending fresh review.
 
 ## Checks
 
-- `sh selfhost/bootstrap.sh`: stage 2 and stage 3 emit identical C (304343 lines).
+- `sh selfhost/bootstrap.sh`: stage 1 and stage 2 emit identical C (304362 lines), and the seed is current.
+- `NARRAC=<built> sh scripts/test.sh`: `PASS, 13197 cases`.
 - `root check .` and `fmt --check .`: clean.
-- `sh scripts/differential.sh origin/main`: 5000 generated programs, 0 differences. The `.nra` files under `testdata`: 2238 files, 108 differences, all intended:
-  - 3 `check` differences (`chain_plus`, `chain_logical`, `chain_calls`): E0048 on the base, clean now.
+- `sh scripts/differential.sh origin/main`: 5000 generated programs, 0 differences. The `.nra` files under `testdata`: 2239 files, 108 differences, all intended:
+  - 4 `check` differences (`chain_plus`, `chain_logical`, `chain_calls`, `chain_async`): E0048 on the base, clean now.
   - 10 `check` differences (`errors/nesting_*`): only the E0048 text changed, from "nested or chained" to "nested".
   - 1 `check` difference (`errors/nesting_else_if_value`, new sample): the base crashes (exit 139), the branch gives E0048.
-  - 94 `emit` differences: temporary names move because a chain reuses its temporaries and a flat `else if` chain uses one flag. The text of the C changes, not what it does. Every sample runs under AddressSanitizer in `test.sh`.
+  - 93 `emit` differences: temporary names move because a chain reuses its temporaries and a flat `else if` chain uses one flag. The text of the C changes, not what it does. Every sample runs under AddressSanitizer in `test.sh`.
 
 ## Timings
 

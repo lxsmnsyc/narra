@@ -221,9 +221,6 @@ function findEmittedChild(
 ): Option<Expr> from expression uses alloc {
   // The child that the emission of this node always emits first, through emitExpression and
   // before any code of its own. None when the node takes another path.
-  if (emitter.inAsync) {
-    return None
-  }
   return match (expression) {
     Expr.BinaryExpr(_, _, operator, left, _) => {
       const leftType = copy(underlyingType(emitter, readNodeType(emitter, getExpressionId(left))))
@@ -244,7 +241,10 @@ function findEmittedChild(
       }
       return Some(target)
     }
-    Expr.IndexExpr(_, _, target, _) => {
+    Expr.IndexExpr(_, _, target, index) => {
+      if (emitter.inAsync && containsAwait(index)) {
+        return None
+      }
       if (readNodeType(emitter, getExpressionId(target)) is Type.TArray(_)) {
         return Some(target)
       }
@@ -259,6 +259,9 @@ function findEmittedChild(
       }
       for (const argument of Arrays.values(arguments)) {
         if (mayWrite(emitter, argument.value)) {
+          return None
+        }
+        if (emitter.inAsync && containsAwait(argument.value)) {
           return None
         }
       }
@@ -673,8 +676,9 @@ function emitBinary<W: EmitWalker>(
     const leftCode = EmitWalker.emitExpression(walker, mutable emitter, left)
     // The result of a logical left side is its own temporary, so a chain keeps using one.
     let result = leftCode.text
-    if (!isLogicalTemporary(left, leftCode.text)) {
+    if (!isLogicalTemporary(emitter, left, leftCode.text)) {
       result = temp(mutable emitter, Type.TBool, leftCode.text)
+      Sets.add(mutable emitter.operatorTemporaries, result)
     }
     if (operator == "&&") {
       writeLine(mutable emitter, `if (${result}) {`)
@@ -716,27 +720,21 @@ function emitBinary<W: EmitWalker>(
   // The temporary of an arithmetic left side is used once, so the result takes its place.
   let reuse = ""
   if (left is Expr.BinaryExpr(_, _, leftOperator, _, _)) {
-    if (isTemporaryName(leftText) && leftOperator != "&&" && leftOperator != "||") {
+    if (
+      Sets.has(emitter.operatorTemporaries, leftText) &&
+        leftOperator != "&&" &&
+        leftOperator != "||"
+    ) {
       reuse = leftText
     }
   }
   return emitArithmeticInto(mutable emitter, operator, leftType, leftText, rightText, reuse)
 }
 
-function isTemporaryName(text: string): bool uses alloc {
-  let name = text
-  if (Str.startsWith(name, "f->")) {
-    name = Str.sliceFrom(name, 3)
-  }
-  if (!Str.startsWith(name, "t")) {
-    return false
-  }
-  return Int.parse(Str.sliceFrom(name, 1), 10) is Ok(_)
-}
-
-function isLogicalTemporary(left: Expr, text: string): bool uses alloc {
+function isLogicalTemporary(emitter: Emitter, left: Expr, text: string): bool uses alloc {
   if (left is Expr.BinaryExpr(_, _, leftOperator, _, _)) {
-    return (leftOperator == "&&" || leftOperator == "||") && isTemporaryName(text)
+    return (leftOperator == "&&" || leftOperator == "||") &&
+      Sets.has(emitter.operatorTemporaries, text)
   }
   return false
 }
@@ -748,7 +746,9 @@ function assignTemporary(
   reuse: string,
 ): string uses alloc {
   if (reuse == "") {
-    return temp(mutable emitter, type, code)
+    const name = temp(mutable emitter, type, code)
+    Sets.add(mutable emitter.operatorTemporaries, name)
+    return name
   }
   writeLine(mutable emitter, `${reuse} = ${code};`)
   return reuse

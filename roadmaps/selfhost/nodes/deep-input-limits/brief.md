@@ -1,7 +1,7 @@
 ---
 id: deep-input-limits
 title: "Deep or long source gives a coded error, not a compiler crash"
-status: active
+status: done
 priority: must
 type: fix
 story: 

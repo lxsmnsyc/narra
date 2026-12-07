@@ -471,10 +471,91 @@ function joinItems<T>(first: Array<T>, second: Array<T>): Array<T> from first us
   return copy(out)
 }
 
-// How many more missing cases findMissingCases may report, shared down its
-// recursion.
+// How many more missing cases findMissingCases may report, and how much work
+// the whole exhaustiveness check of a match may still do, shared down its
+// recursion. A column of wildcards multiplies the rows to search, so the work
+// is capped; exhausted tells the caller to report the match as too large.
 export struct CaseBudget {
   remaining: int
+  work: int
+  exhausted: bool
+}
+
+export const MATCH_WORK_LIMIT = 4000000
+
+export function countPatternNodes(pattern: Pattern): int {
+  let count = 1
+  match (pattern) {
+    Pattern.PatCtor(_, _, _, _, arguments, _) | Pattern.PatTuple(_, _, arguments) => {
+      for (const argument of Arrays.values(arguments)) {
+        count += countPatternNodes(argument)
+      }
+    }
+    Pattern.PatStruct(_, _, fields) => {
+      for (const field of Arrays.values(fields)) {
+        count += countPatternNodes(field.pattern)
+      }
+    }
+    Pattern.PatArray(_, _, elements, rest) => {
+      for (const element of Arrays.values(elements)) {
+        count += countPatternNodes(element)
+      }
+      if (rest is Some(restPattern)) {
+        count += countPatternNodes(restPattern)
+      }
+    }
+    Pattern.PatOr(_, _, alternatives) => {
+      for (const alternative of Arrays.values(alternatives)) {
+        count += countPatternNodes(alternative)
+      }
+    }
+    _ => {}
+  }
+  return count
+}
+
+// Charges the building of one sub-matrix: the rows that a wildcard, a
+// constructor or an alternative leaves. Returns false once the budget is spent.
+function spendWork(mutable budget: CaseBudget, rows: int, columns: int): bool {
+  budget.work -= 1 + rows * columns
+  if (budget.work < 0) {
+    budget.exhausted = true
+  }
+  return !budget.exhausted
+}
+
+function findMissingInside(
+  checker: Checker,
+  rows: Array<Array<Pattern>>,
+  types: Array<Type>,
+  mutable budget: CaseBudget,
+): Array<Array<string>> uses alloc {
+  if (!spendWork(mutable budget, Arrays.length(rows), Arrays.length(types))) {
+    return []
+  }
+  return findMissingCases(checker, rows, types, mutable budget)
+}
+
+function isUsefulInside(
+  checker: Checker,
+  rows: Array<Array<Pattern>>,
+  vector: Array<Pattern>,
+  types: Array<Type>,
+  mutable budget: CaseBudget,
+): bool uses alloc {
+  if (!spendWork(mutable budget, Arrays.length(rows), Arrays.length(types))) {
+    return true
+  }
+  return isUseful(checker, rows, vector, types, mutable budget)
+}
+
+function isWildRow(checker: Checker, row: Array<Pattern>): bool {
+  for (const pattern of Arrays.values(row)) {
+    if (!isWild(checker, pattern)) {
+      return false
+    }
+  }
+  return true
 }
 
 export function findMissingCases(
@@ -483,7 +564,7 @@ export function findMissingCases(
   types: Array<Type>,
   mutable budget: CaseBudget,
 ): Array<Array<string>> uses alloc {
-  if (budget.remaining <= 0) {
+  if (budget.remaining <= 0 || budget.exhausted) {
     return []
   }
   if (Arrays.length(rows) == 0) {
@@ -493,8 +574,14 @@ export function findMissingCases(
   if (Arrays.length(types) == 0) {
     return []
   }
+  // A row of wildcards matches every value, so nothing is missing.
+  for (const row of Arrays.values(rows)) {
+    if (isWildRow(checker, row)) {
+      return []
+    }
+  }
   if (hasAlternativeHead(rows)) {
-    return findMissingCases(checker, expandAlternativeHeads(rows), types, mutable budget)
+    return findMissingInside(checker, expandAlternativeHeads(rows), types, mutable budget)
   }
   const type = types[0]
   const restTypes = sliceItems(types, 1, Arrays.length(types))
@@ -520,7 +607,7 @@ export function findMissingCases(
     }
     let out: Array<Array<string>> = []
     for (const example of Arrays.values(
-      findMissingCases(checker, defaults, restTypes, mutable budget),
+      findMissingInside(checker, defaults, restTypes, mutable budget),
     )) {
       Arrays.push(mutable out, joinItems(["_"], example))
     }
@@ -543,7 +630,7 @@ export function findMissingCases(
     }
     const subTypes = joinItems(argumentTypes, restTypes)
     for (const example of Arrays.values(
-      findMissingCases(checker, specialized, subTypes, mutable budget),
+      findMissingInside(checker, specialized, subTypes, mutable budget),
     )) {
       const head = describeConstructor(
         checker,
@@ -584,7 +671,7 @@ function findMissingLengths(
     }
     const subTypes = joinItems(elementTypes, restTypes)
     for (const example of Arrays.values(
-      findMissingCases(checker, specialized, subTypes, mutable budget),
+      findMissingInside(checker, specialized, subTypes, mutable budget),
     )) {
       const head = describeLength(type, constructorIndex, limit, sliceItems(example, 0, columns))
       Arrays.push(
@@ -610,6 +697,7 @@ function isLengthUseful(
   vector: Array<Pattern>,
   type: Type,
   restTypes: Array<Type>,
+  mutable budget: CaseBudget,
 ): bool uses alloc {
   // Each length constructor the vector matches, against the rows that match it too.
   let heads: Array<Pattern> = [vector[0]]
@@ -632,11 +720,12 @@ function isLengthUseful(
         }
       }
       if (
-        isUseful(
+        isUsefulInside(
           checker,
           specializedRows,
           joinItems(head, restVector),
           joinItems(elementTypes, restTypes),
+          mutable budget,
         )
       ) {
         return true
@@ -731,19 +820,450 @@ function describeLiteral(literal: Expr): string uses alloc {
   return ""
 }
 
+// A pattern as the list of its nodes in source order, one token per node: `_`
+// for a wildcard, `C<variant>`, `S<fields>`, or a literal key. ends[i] is the
+// index after the node at i and everything below it.
+struct FlatPattern {
+  tokens: Array<string>
+  ends: Array<int>
+  types: Array<Type>
+  hasWildcard: bool
+  isFlat: bool
+}
+
+function pushToken(mutable flat: FlatPattern, token: string, type: Type) uses alloc {
+  Arrays.push(mutable flat.tokens, token)
+  Arrays.push(mutable flat.types, type)
+  const end = Arrays.length(flat.tokens)
+  Arrays.push(mutable flat.ends, end)
+}
+
+function describeKey(literal: Expr): string uses alloc {
+  if (literal is Expr.BoolLit(_, _, value)) {
+    if (value) {
+      return "b1"
+    }
+    return "b0"
+  }
+  return describeLiteral(literal)
+}
+
+function getFieldType(checker: Checker, type: Type, index: int, count: int): Type from checker {
+  if (type is Type.TStruct(structIndex)) {
+    const fields = checker.structs[structIndex].fields
+    if (Arrays.length(fields) == count) {
+      return fields[index].fieldType
+    }
+  }
+  return Type.TVoid
+}
+
+function flattenPattern(
+  checker: Checker,
+  pattern: Pattern,
+  type: Type,
+  mutable flat: FlatPattern,
+) uses alloc {
+  if (!flat.isFlat) {
+    return
+  }
+  const start = Arrays.length(flat.tokens)
+  pushToken(mutable flat, "_", type)
+  if (isWild(checker, pattern)) {
+    flat.hasWildcard = true
+  } else if (pattern is Pattern.PatLit(_, _, literal)) {
+    const key = describeKey(literal)
+    flat.tokens[start] = key
+    flat.isFlat = key != ""
+  } else if (pattern is Pattern.PatName(nodeId, _, _)) {
+    if (getRef(checker, nodeId) is Ref.Constructor(enumIndex, variantIndex)) {
+      flat.tokens[start] = `C${Int.toString(variantIndex)}`
+      flat.isFlat = Arrays.length(checker.enums[enumIndex].variants[variantIndex].fields) == 0
+    } else {
+      flat.isFlat = false
+    }
+  } else if (pattern is Pattern.PatCtor(nodeId, _, _, _, arguments, bare)) {
+    if (getRef(checker, nodeId) is Ref.Constructor(enumIndex, variantIndex)) {
+      const fields = checker.enums[enumIndex].variants[variantIndex].fields
+      flat.tokens[start] = `C${Int.toString(variantIndex)}`
+      if (bare) {
+        flat.isFlat = Arrays.length(fields) == 0
+      } else if (Arrays.length(arguments) != Arrays.length(fields)) {
+        flat.isFlat = false
+      } else {
+        for (const index of Ranges.between(0, Arrays.length(fields))) {
+          flattenPattern(checker, arguments[index], fields[index].fieldType, mutable flat)
+        }
+      }
+    } else {
+      flat.isFlat = false
+    }
+  } else if (pattern is Pattern.PatTuple(_, _, arguments)) {
+    const count = Arrays.length(arguments)
+    flat.tokens[start] = `S${Int.toString(count)}`
+    for (const index of Ranges.between(0, count)) {
+      flattenPattern(
+        checker,
+        arguments[index],
+        getFieldType(checker, type, index, count),
+        mutable flat,
+      )
+    }
+  } else if (pattern is Pattern.PatStruct(_, _, fieldPatterns)) {
+    if (type is Type.TStruct(structIndex)) {
+      const structFields = checker.structs[structIndex].fields
+      const count = Arrays.length(structFields)
+      flat.tokens[start] = `S${Int.toString(count)}`
+      for (const index of Ranges.between(0, count)) {
+        let found = createWildcard()
+        for (const fieldPattern of Arrays.values(fieldPatterns)) {
+          if (fieldPattern.name == structFields[index].name) {
+            found = fieldPattern.pattern
+          }
+        }
+        flattenPattern(checker, found, structFields[index].fieldType, mutable flat)
+      }
+    } else {
+      flat.isFlat = false
+    }
+  } else {
+    flat.isFlat = false
+  }
+  flat.ends[start] = Arrays.length(flat.tokens)
+}
+
+function createFlatPattern(checker: Checker, pattern: Pattern, type: Type): FlatPattern uses alloc {
+  let flat = FlatPattern { tokens: [], ends: [], types: [], hasWildcard: false, isFlat: true }
+  flattenPattern(checker, pattern, type, mutable flat)
+  return copy(flat)
+}
+
+// The earlier arms of a match as a trie over their flattened patterns, so that
+// an arm made of literals and constructors is judged by one walk down the
+// trie instead of a scan of the arms before it. isComplete turns false at the
+// first arm that cannot be flattened (an array pattern, for example); the
+// trie then says nothing.
+export struct ArmTrie {
+  edges: Map<int, int>
+  // The nodes after which an arm has only wildcards left: such an arm matches whatever follows.
+  wildTails: Map<int, bool>
+  tokenIds: Map<string, int>
+  tokenCount: int
+  nodeCount: int
+  isComplete: bool
+}
+
+// Ids of the tokens every trie knows: a wildcard and the end of an arm.
+const WILDCARD_ID = 0
+const END_ID = 1
+const EDGE_STRIDE = 33554432
+
+export function createArmTrie(): ArmTrie uses alloc {
+  let tokenIds: Map<string, int> = Map {}
+  tokenIds["_"] = WILDCARD_ID
+  tokenIds["$"] = END_ID
+  return ArmTrie {
+    edges: Map {},
+    wildTails: Map {},
+    tokenIds: tokenIds,
+    tokenCount: 2,
+    nodeCount: 1,
+    isComplete: true,
+  }
+}
+
+function internToken(mutable trie: ArmTrie, token: string): int uses alloc {
+  if (trie.tokenIds[token] is Some(id)) {
+    return id
+  }
+  const id = trie.tokenCount
+  trie.tokenCount += 1
+  trie.tokenIds[token] = id
+  return id
+}
+
+function addEdge(mutable trie: ArmTrie, node: int, tokenId: int): int uses alloc {
+  const key = node * EDGE_STRIDE + tokenId
+  if (trie.edges[key] is Some(child)) {
+    return child
+  }
+  const child = trie.nodeCount
+  trie.nodeCount += 1
+  trie.edges[key] = child
+  return child
+}
+
+export function noteArm(
+  checker: Checker,
+  mutable trie: ArmTrie,
+  pattern: Pattern,
+  type: Type,
+) uses alloc {
+  if (!trie.isComplete) {
+    return
+  }
+  if (pattern is Pattern.PatOr(_, _, alternatives)) {
+    for (const alternative of Arrays.values(alternatives)) {
+      noteArm(checker, mutable trie, alternative, type)
+    }
+    return
+  }
+  const flat = createFlatPattern(checker, pattern, type)
+  if (!flat.isFlat) {
+    trie.isComplete = false
+    return
+  }
+  let tailStart = Arrays.length(flat.tokens)
+  while (tailStart > 0 && flat.tokens[tailStart - 1] == "_") {
+    tailStart -= 1
+  }
+  let node = 0
+  for (const index of Ranges.between(0, Arrays.length(flat.tokens))) {
+    if (index >= tailStart) {
+      trie.wildTails[node] = true
+    }
+    const tokenId = internToken(mutable trie, flat.tokens[index])
+    node = addEdge(mutable trie, node, tokenId)
+  }
+  trie.wildTails[node] = true
+  addEdge(mutable trie, node, END_ID)
+}
+
+// A walk down the trie that is still to continue at a position of the query:
+// an earlier wildcard skips the subtree of the query node it meets, so the walks
+// that took it wait until the query reaches the end of that subtree.
+struct TrieWalk {
+  node: int
+  resume: int
+}
+
+function findTokenId(trie: ArmTrie, token: string): int uses alloc {
+  if (trie.tokenIds[token] is Some(id)) {
+    return id
+  }
+  return -1
+}
+
+function findEdge(trie: ArmTrie, node: int, tokenId: int): int uses alloc {
+  if (tokenId < 0) {
+    return -1
+  }
+  if (trie.edges[node * EDGE_STRIDE + tokenId] is Some(child)) {
+    return child
+  }
+  return -1
+}
+
+function describeConstructorToken(
+  checker: Checker,
+  type: Type,
+  constructorIndex: int,
+): string uses alloc {
+  if (type is Type.TEnum(_)) {
+    return `C${Int.toString(constructorIndex)}`
+  }
+  if (type == Type.TBool) {
+    return `b${Int.toString(constructorIndex)}`
+  }
+  if (type is Type.TStruct(structIndex)) {
+    return `S${Int.toString(Arrays.length(checker.structs[structIndex].fields))}`
+  }
+  return ""
+}
+
+// The query with the wildcard at position replaced by one constructor and a
+// wildcard for each of its arguments.
+function expandWildcard(
+  checker: Checker,
+  flat: FlatPattern,
+  position: int,
+  constructorIndex: int,
+): FlatPattern uses alloc {
+  const type = flat.types[position]
+  const argumentTypes = listConstructorTypes(checker, type, constructorIndex)
+  const argumentCount = Arrays.length(argumentTypes)
+  let expanded = FlatPattern { tokens: [], ends: [], types: [], hasWildcard: true, isFlat: true }
+  for (const index of Ranges.between(0, Arrays.length(flat.tokens))) {
+    if (index == position) {
+      pushToken(mutable expanded, describeConstructorToken(checker, type, constructorIndex), type)
+      expanded.ends[index] = position + 1 + argumentCount
+      for (const argumentIndex of Ranges.between(0, argumentCount)) {
+        pushToken(mutable expanded, "_", argumentTypes[argumentIndex])
+      }
+    } else {
+      pushToken(mutable expanded, flat.tokens[index], flat.types[index])
+      if (flat.ends[index] > position) {
+        expanded.ends[Arrays.length(expanded.tokens) - 1] = flat.ends[index] + argumentCount
+      } else {
+        expanded.ends[Arrays.length(expanded.tokens) - 1] = flat.ends[index]
+      }
+    }
+  }
+  return copy(expanded)
+}
+
+// Whether the arms of the trie together match every value of the flattened
+// pattern. A wildcard of the pattern over an enum, a bool or a struct is split
+// by the constructors that some walk can continue with; the constructors that
+// no walk has an edge for are checked once, through the wildcard edges alone.
+// Each step is charged to the budget: the splits can multiply like the rows of a matrix.
+function isCovered(
+  checker: Checker,
+  trie: ArmTrie,
+  flat: FlatPattern,
+  startWalks: Array<TrieWalk>,
+  startPosition: int,
+  mutable budget: CaseBudget,
+): bool uses alloc {
+  let walks = copy(startWalks)
+  let position = startPosition
+  const count = Arrays.length(flat.tokens)
+  while (position < count) {
+    if (Arrays.length(walks) == 0 || budget.exhausted) {
+      return false
+    }
+    if (!spendWork(mutable budget, Arrays.length(walks), 1)) {
+      return false
+    }
+    const token = flat.tokens[position]
+    const tokenId = findTokenId(trie, token)
+    let constructorIds: Array<int> = []
+    if (token == "_") {
+      const type = flat.types[position]
+      for (const constructorIndex of Ranges.between(0, countConstructors(checker, type))) {
+        Arrays.push(
+          mutable constructorIds,
+          findTokenId(trie, describeConstructorToken(checker, type, constructorIndex)),
+        )
+      }
+    }
+    let present: Array<bool> = []
+    for (const _constructor of Arrays.values(constructorIds)) {
+      Arrays.push(mutable present, false)
+    }
+    let anyPresent = false
+    let next: Array<TrieWalk> = []
+    for (const walk of Arrays.values(walks)) {
+      if (walk.resume != position) {
+        Arrays.push(mutable next, walk)
+        continue
+      }
+      // An arm with only wildcards left covers the rest of the query.
+      if (trie.wildTails[walk.node] is Some(_)) {
+        return true
+      }
+      const wildcardChild = findEdge(trie, walk.node, WILDCARD_ID)
+      if (wildcardChild >= 0) {
+        Arrays.push(mutable next, TrieWalk { node: wildcardChild, resume: flat.ends[position] })
+      }
+      if (token != "_") {
+        const child = findEdge(trie, walk.node, tokenId)
+        if (child >= 0) {
+          Arrays.push(mutable next, TrieWalk { node: child, resume: position + 1 })
+        }
+      } else {
+        for (const constructorIndex of Ranges.between(0, Arrays.length(constructorIds))) {
+          if (findEdge(trie, walk.node, constructorIds[constructorIndex]) >= 0) {
+            present[constructorIndex] = true
+            anyPresent = true
+          }
+        }
+      }
+    }
+    if (anyPresent) {
+      let missingCount = 0
+      for (const constructorIndex of Ranges.between(0, Arrays.length(constructorIds))) {
+        if (!present[constructorIndex]) {
+          missingCount += 1
+          continue
+        }
+        const argumentCount = Arrays.length(
+          listConstructorTypes(checker, flat.types[position], constructorIndex),
+        )
+        let expandedWalks: Array<TrieWalk> = []
+        for (const walk of Arrays.values(walks)) {
+          if (walk.resume != position) {
+            Arrays.push(mutable expandedWalks, TrieWalk {
+              node: walk.node,
+              resume: walk.resume + argumentCount,
+            })
+            continue
+          }
+          const wildcardChild = findEdge(trie, walk.node, WILDCARD_ID)
+          if (wildcardChild >= 0) {
+            Arrays.push(mutable expandedWalks, TrieWalk {
+              node: wildcardChild,
+              resume: position + 1 + argumentCount,
+            })
+          }
+          const child = findEdge(trie, walk.node, constructorIds[constructorIndex])
+          if (child >= 0) {
+            Arrays.push(mutable expandedWalks, TrieWalk { node: child, resume: position + 1 })
+          }
+        }
+        const expanded = expandWildcard(checker, flat, position, constructorIndex)
+        if (!isCovered(checker, trie, expanded, expandedWalks, position + 1, mutable budget)) {
+          return false
+        }
+      }
+      if (missingCount == 0) {
+        return true
+      }
+    }
+    walks = copy(next)
+    position += 1
+  }
+  for (const walk of Arrays.values(walks)) {
+    if (findEdge(trie, walk.node, END_ID) >= 0) {
+      return true
+    }
+  }
+  return false
+}
+
+export function isUsefulArm(
+  checker: Checker,
+  trie: ArmTrie,
+  rows: Array<Array<Pattern>>,
+  extraRows: Array<Array<Pattern>>,
+  pattern: Pattern,
+  type: Type,
+  mutable budget: CaseBudget,
+): bool uses alloc {
+  // A spent budget counts every arm as useful, like isUseful.
+  if (budget.exhausted) {
+    return true
+  }
+  if (trie.isComplete) {
+    const flat = createFlatPattern(checker, pattern, type)
+    if (flat.isFlat) {
+      return !isCovered(checker, trie, flat, [TrieWalk { node: 0, resume: 0 }], 0, mutable budget)
+    }
+  }
+  if (Arrays.length(extraRows) == 0) {
+    return isUseful(checker, rows, [pattern], [type], mutable budget)
+  }
+  return isUseful(checker, joinItems(rows, extraRows), [pattern], [type], mutable budget)
+}
+
 export function isUseful(
   checker: Checker,
   rows: Array<Array<Pattern>>,
   vector: Array<Pattern>,
   types: Array<Type>,
+  mutable budget: CaseBudget,
 ): bool uses alloc {
+  // A spent budget counts every arm as useful, so no arm is reported.
+  if (budget.exhausted) {
+    return true
+  }
   if (Arrays.length(types) == 0) {
     return Arrays.length(rows) == 0
   }
   if (vector[0] is Pattern.PatOr(_, _, alternatives)) {
     const rest = sliceItems(vector, 1, Arrays.length(vector))
     for (const alternative of Arrays.values(alternatives)) {
-      if (isUseful(checker, rows, joinItems([alternative], rest), types)) {
+      if (isUsefulInside(checker, rows, joinItems([alternative], rest), types, mutable budget)) {
         return true
       }
     }
@@ -755,7 +1275,7 @@ export function isUseful(
   const restVector = sliceItems(vector, 1, Arrays.length(vector))
   const restTypes = sliceItems(types, 1, Arrays.length(types))
   if (isLengthColumn(type) && !areAllWild(checker, expandedRows, vector[0])) {
-    return isLengthUseful(checker, expandedRows, vector, type, restTypes)
+    return isLengthUseful(checker, expandedRows, vector, type, restTypes, mutable budget)
   }
   if (count < 0 && isLiteral(vector[0])) {
     // A literal of an infinite type is covered by a wildcard or by the same literal.
@@ -770,7 +1290,7 @@ export function isUseful(
         }
       }
     }
-    return isUseful(checker, matching, restVector, restTypes)
+    return isUsefulInside(checker, matching, restVector, restTypes, mutable budget)
   }
   const selected = findPatternConstructor(checker, vector[0])
   const wildVector = selected < 0 && isWild(checker, vector[0])
@@ -788,7 +1308,7 @@ export function isUseful(
         Arrays.push(mutable defaults, sliceItems(row, 1, Arrays.length(row)))
       }
     }
-    return isUseful(checker, defaults, restVector, restTypes)
+    return isUsefulInside(checker, defaults, restVector, restTypes, mutable budget)
   }
   for (const constructorIndex of Ranges.between(0, count)) {
     if (selected >= 0 && selected != constructorIndex) {
@@ -814,11 +1334,12 @@ export function isUseful(
       argumentCount,
     )
     if (
-      isUseful(
+      isUsefulInside(
         checker,
         specializedRows,
         joinItems(head, restVector),
         joinItems(argumentTypes, restTypes),
+        mutable budget,
       )
     ) {
       return true

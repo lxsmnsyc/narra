@@ -214,6 +214,13 @@ struct Parser {
   // The index of the token that is the second `>` of a split `>>`; a node that ends before it ends
   // where the first `>` ended.
   splitIndex: int = -1
+  // The cost of the nodes the parser is inside, and the height, in the same
+  // unit, of the nodes parsed so far in the enclosing node. Both stop at
+  // MAX_DEPTH, so no later pass meets a deeper tree.
+  depth: int = 0
+  height: int = 0
+  // The index of the `)` that closes each `(` token; filled when the first arrow function check runs.
+  parenClosers: Array<int> = []
 }
 
 // The type parameters of `<A, B: Show & Ordered, effect E, const N: int>`.
@@ -229,6 +236,15 @@ struct TraitLists {
   implementations: Array<TypeExpr>
   derived: Array<TypeExpr>
 }
+
+// The deepest tree the parser accepts, in units of stack. Every pass recurses
+// once per level of nesting and once per link of a chain, and a level takes
+// about twice the stack of a link, so a level costs NEST_COST units and a link
+// LINK_COST. The limit is well below the depth at which `check`, `fmt` and
+// `build` overflow an 8 MiB stack.
+const MAX_DEPTH = 1600
+const NEST_COST = 2
+const LINK_COST = 1
 
 // Operator precedence, lowest first.
 const BINARY_LEVELS = [
@@ -557,6 +573,44 @@ function splitLexError(error: LexError): Diagnostic from error {
 
 function isOk(parser: Parser): bool {
   return parser.failed is None
+}
+
+function failNesting(mutable parser: Parser, startIndex: int) {
+  const pos = getPos(parser.tokens[startIndex])
+  failAt(
+    mutable parser,
+    pos,
+    "E0048",
+    `this code is nested or chained too deeply: at most ${Int.toString(MAX_DEPTH / NEST_COST)} levels of nesting or ${Int.toString(MAX_DEPTH / LINK_COST)} links of a chain, fewer when both occur; split it into smaller parts`,
+  )
+}
+
+function enterNode(mutable parser: Parser, cost: int): int {
+  parser.depth += cost
+  if (parser.depth > MAX_DEPTH && isOk(parser)) {
+    const index = parser.index
+    failNesting(mutable parser, index)
+  }
+  const outerHeight = parser.height
+  parser.height = 0
+  return outerHeight
+}
+
+function leaveNode(mutable parser: Parser, outerHeight: int, cost: int, startIndex: int) {
+  parser.depth -= cost
+  const height = parser.height + cost
+  parser.height = height > outerHeight ? height : outerHeight
+  if (parser.height > MAX_DEPTH && isOk(parser)) {
+    failNesting(mutable parser, startIndex)
+  }
+}
+
+function growHeight(mutable parser: Parser) {
+  parser.height += LINK_COST
+  if (parser.height > MAX_DEPTH && isOk(parser)) {
+    const index = parser.index
+    failNesting(mutable parser, index)
+  }
 }
 
 function failAt(mutable parser: Parser, pos: Pos, code: string, message: string) {
@@ -1648,8 +1702,14 @@ function isRequiresWord(token: Token): bool {
 
 function parseType(mutable parser: Parser): TypeExpr {
   const startIndex = parser.index
+  const outerHeight = enterNode(mutable parser, NEST_COST)
+  if (!isOk(parser)) {
+    leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
+    return createDummyType()
+  }
   const type = parseTypeBody(mutable parser)
   noteType(mutable parser, startIndex, type)
+  leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
   return type
 }
 
@@ -2573,35 +2633,48 @@ function acceptEscaping(mutable parser: Parser): bool {
 
 // ---- Statements
 
-function isArrowAhead(parser: Parser): bool {
-  let depth = 0
-  let index = parser.index
-  const count = Arrays.length(parser.tokens)
-  while (index < count) {
-    const token = parser.tokens[index]
-    if (token.kind == TokenKind.TokEof) {
-      return false
+// The index of the `)` that closes each `(` token, and -1 for every other token.
+function findParenClosers(tokens: Array<Token>): Array<int> uses alloc {
+  let closers: Array<int> = []
+  let open: Array<int> = []
+  for (const index of Ranges.upTo(Arrays.length(tokens))) {
+    Arrays.push(mutable closers, 0 - 1)
+    const token = tokens[index]
+    if (token.kind != TokenKind.TokPunct) {
+      continue
     }
-    if (token.kind == TokenKind.TokPunct) {
-      if (token.text == "(") {
-        depth++
-      } else if (token.text == ")") {
-        depth--
-        if (depth == 0) {
-          if (index + 1 >= count || parser.tokens[index + 1].kind != TokenKind.TokPunct) {
-            return false
-          }
-          const after = parser.tokens[index + 1].text
-          if (after == ":") {
-            return isResultTypeThenArrow(parser, index + 2)
-          }
-          return after == "=>"
-        }
+    if (token.text == "(") {
+      Arrays.push(mutable open, index)
+    } else if (token.text == ")") {
+      if (Arrays.pop(mutable open) is Some(start)) {
+        closers[start] = index
       }
     }
-    index++
   }
-  return false
+  return closers
+}
+
+function isArrowAhead(mutable parser: Parser): bool uses alloc {
+  // The closing parenthesis comes from a table built once, so a run of nested parentheses is not scanned again at each one.
+  const count = Arrays.length(parser.tokens)
+  if (Arrays.length(parser.parenClosers) != count) {
+    parser.parenClosers = findParenClosers(parser.tokens)
+  }
+  if (parser.index >= count) {
+    return false
+  }
+  const close = parser.parenClosers[parser.index]
+  if (close < 0) {
+    return false
+  }
+  if (close + 1 >= count || parser.tokens[close + 1].kind != TokenKind.TokPunct) {
+    return false
+  }
+  const after = parser.tokens[close + 1].text
+  if (after == ":") {
+    return isResultTypeThenArrow(parser, close + 2)
+  }
+  return after == "=>"
 }
 
 function isResultTypeThenArrow(parser: Parser, start: int): bool {
@@ -2941,10 +3014,16 @@ function parseCStyleFor(
 
 function parseStmt(mutable parser: Parser): Stmt {
   const startIndex = parser.index
+  const outerHeight = enterNode(mutable parser, NEST_COST)
+  if (!isOk(parser)) {
+    leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
+    return Stmt.BlockStmt(createDummyBlock())
+  }
   const statement = parseStmtBody(mutable parser)
   if (parser.collector.enabled) {
     noteKey(mutable parser, getPosKey("s", getStmtPos(statement)), startIndex)
   }
+  leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
   return statement
 }
 
@@ -3074,7 +3153,7 @@ function parseStmtBody(mutable parser: Parser): Stmt {
     return Stmt.ReturnStmt(pos, value)
   }
   if (isAt(parser, SYMBOL_KEYWORD_IF)) {
-    return parseIf(mutable parser)
+    return parseIf(mutable parser, 0)
   }
   if (isAt(parser, SYMBOL_KEYWORD_WHILE)) {
     advance(mutable parser)
@@ -3227,12 +3306,18 @@ function parseStmtBody(mutable parser: Parser): Stmt {
   return Stmt.ExprStmt(pos, expression)
 }
 
-function parseIf(mutable parser: Parser): Stmt {
+function parseIf(mutable parser: Parser, cost: int): Stmt {
   const startIndex = parser.index
+  const outerHeight = enterNode(mutable parser, cost)
+  if (!isOk(parser)) {
+    leaveNode(mutable parser, outerHeight, cost, startIndex)
+    return Stmt.BlockStmt(createDummyBlock())
+  }
   const statement = parseIfBody(mutable parser)
   if (parser.collector.enabled) {
     noteKey(mutable parser, getPosKey("s", getStmtPos(statement)), startIndex)
   }
+  leaveNode(mutable parser, outerHeight, cost, startIndex)
   return statement
 }
 
@@ -3246,7 +3331,8 @@ function parseIfBody(mutable parser: Parser): Stmt {
   skipNewlines(mutable parser)
   if (isOk(parser) && accept(mutable parser, SYMBOL_KEYWORD_ELSE)) {
     if (isAt(parser, SYMBOL_KEYWORD_IF)) {
-      const rest = parseIf(mutable parser)
+      // An `else if` is one more link of a chain.
+      const rest = parseIf(mutable parser, LINK_COST)
       return Stmt.IfStmt(pos, condition, thenBlock, Some(rest))
     }
     const block = parseBlock(mutable parser)
@@ -3262,8 +3348,14 @@ function parseIfBody(mutable parser: Parser): Stmt {
 
 function parseExpr(mutable parser: Parser): Expr {
   const startIndex = parser.index
+  const outerHeight = enterNode(mutable parser, NEST_COST)
+  if (!isOk(parser)) {
+    leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
+    return createDummyExpr()
+  }
   const expression = parseExprBody(mutable parser)
   noteExpr(mutable parser, startIndex, expression)
+  leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
   return expression
 }
 
@@ -3371,6 +3463,7 @@ function parseBinary(mutable parser: Parser, level: int): Expr {
       const pattern = parsePattern(mutable parser)
       left = Expr.IsExpr(newId(mutable parser), getPos(token), left, pattern)
       noteExpr(mutable parser, startIndex, left)
+      growHeight(mutable parser)
       continue
     }
     if (token.kind != TokenKind.TokPunct) {
@@ -3422,6 +3515,7 @@ function parseBinary(mutable parser: Parser, level: int): Expr {
     const right = parseBinary(mutable parser, level + 1)
     left = Expr.BinaryExpr(newId(mutable parser), getPos(token), token.text, left, right)
     noteExpr(mutable parser, startIndex, left)
+    growHeight(mutable parser)
   }
   return left
 }
@@ -3500,6 +3594,27 @@ function isPrefixIncrementAhead(parser: Parser): bool {
 }
 
 function parseUnary(mutable parser: Parser): Expr {
+  // Only a prefix operator nests; every other operand is counted by the expression that holds it.
+  if (
+    !isAt(parser, SYMBOL_MINUS) &&
+      !isAt(parser, SYMBOL_BANG) &&
+      !isAt(parser, SYMBOL_TILDE) &&
+      !isAt(parser, SYMBOL_KEYWORD_AWAIT)
+  ) {
+    return parseUnaryBody(mutable parser)
+  }
+  const startIndex = parser.index
+  const outerHeight = enterNode(mutable parser, NEST_COST)
+  if (!isOk(parser)) {
+    leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
+    return createDummyExpr()
+  }
+  const expression = parseUnaryBody(mutable parser)
+  leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
+  return expression
+}
+
+function parseUnaryBody(mutable parser: Parser): Expr {
   const startIndex = parser.index
   const token = currentToken(parser)
   if (isPrefixIncrementAhead(parser)) {
@@ -3611,6 +3726,7 @@ function parsePostfix(mutable parser: Parser, first: Expr, startIndex: int): Exp
     } else {
       return expression
     }
+    growHeight(mutable parser)
   }
   return expression
 }
@@ -4184,7 +4300,7 @@ function parsePrimaryBody(mutable parser: Parser): Expr {
   }
   if (token.kind == TokenKind.TokPunct) {
     if (token.text == "(") {
-      if (isArrowAhead(parser)) {
+      if (isArrowAhead(mutable parser)) {
         return parseArrow(mutable parser)
       }
       advance(mutable parser)
@@ -4236,7 +4352,7 @@ function parseAsyncExpr(mutable parser: Parser): Expr {
     noteExpr(mutable parser, startIndex + 1, block)
     return Expr.AsyncExpr(newId(mutable parser), pos, block)
   }
-  if (isAt(parser, SYMBOL_LEFT_PAREN) && isArrowAhead(parser)) {
+  if (isAt(parser, SYMBOL_LEFT_PAREN) && isArrowAhead(mutable parser)) {
     const arrow = parseArrow(mutable parser)
     noteExpr(mutable parser, startIndex + 1, arrow)
     return Expr.AsyncExpr(newId(mutable parser), pos, arrow)
@@ -4463,9 +4579,12 @@ function splitTemplate(mutable parser: Parser, token: Token, tagged: bool): Temp
         statementStart: 0 - 1,
         typeNames: [],
         knownTypes: copy(parser.knownTypes),
+        depth: parser.depth,
+        height: parser.height,
       }
       const expression = parseExpr(mutable innerParser)
       parser.nextId = innerParser.nextId
+      parser.height = innerParser.height
       // Keep where each token ends, for narrac query.
       for (const innerToken of Arrays.values(lexed.value)) {
         parser.facts.templateTokenEnds[getPosKey("t", getPos(innerToken))] = Pos {
@@ -4597,6 +4716,18 @@ function parseMatch(mutable parser: Parser): Expr {
 // ---- Patterns
 
 function parsePattern(mutable parser: Parser): Pattern {
+  const startIndex = parser.index
+  const outerHeight = enterNode(mutable parser, NEST_COST)
+  if (!isOk(parser)) {
+    leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
+    return createDummyPattern()
+  }
+  const pattern = parsePatternAlternatives(mutable parser)
+  leaveNode(mutable parser, outerHeight, NEST_COST, startIndex)
+  return pattern
+}
+
+function parsePatternAlternatives(mutable parser: Parser): Pattern {
   const startIndex = parser.index
   const pos = getPos(currentToken(parser))
   const first = parseSinglePattern(mutable parser)

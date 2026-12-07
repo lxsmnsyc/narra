@@ -38,7 +38,7 @@ export struct Printer {
   printPattern: (printer: Printer, pattern: Pattern) => Doc from printer uses alloc
   printType: (printer: Printer, type: TypeExpr) => Doc uses alloc
   printBlock: (printer: Printer, block: Block) => Doc from printer uses alloc
-  lineStarts: Array<int> // byte offset of each line
+  lines: LineTable
   commentStarts: Array<int> // byte offset of each comment's first character
   commentEnds: Array<int> // byte offset after each comment's last character
 }
@@ -62,23 +62,69 @@ export function getOffset(source: string, pos: Pos): int {
   return offset
 }
 
-export function getLineStarts(source: string): Array<int> uses alloc {
-  let starts: Array<int> = [0]
-  for (const offset of Ranges.upTo(Str.length(source))) {
-    if (Str.byteAt(source, offset) == 10) {
-      Arrays.push(mutable starts, offset + 1)
-    }
-  }
-  return starts
+// Where each line starts, and whether it holds only ASCII bytes, so that a column is a byte offset.
+// A line with other text keeps the byte offset of each of its characters, so a column is one lookup.
+export struct LineTable {
+  starts: Array<int>
+  ascii: Array<bool>
+  characters: Array<Array<int>>
 }
 
-export function getPositionOffset(source: string, lineStarts: Array<int>, pos: Pos): int {
-  if (pos.line < 1 || pos.line > Arrays.length(lineStarts)) {
+export function getLineTable(source: string): LineTable uses alloc {
+  let starts: Array<int> = [0]
+  let ascii: Array<bool> = []
+  let isAscii = true
+  for (const offset of Ranges.upTo(Str.length(source))) {
+    const byte = Str.byteAt(source, offset)
+    if (byte == 10) {
+      Arrays.push(mutable starts, offset + 1)
+      Arrays.push(mutable ascii, isAscii)
+      isAscii = true
+    } else if (byte >= 128) {
+      isAscii = false
+    }
+  }
+  Arrays.push(mutable ascii, isAscii)
+  // Only a line with non-ASCII text needs the offset of each character.
+  let characters: Array<Array<int>> = []
+  const length = Str.length(source)
+  for (const index of Ranges.between(0, Arrays.length(starts))) {
+    let offsets: Array<int> = []
+    if (!ascii[index]) {
+      let offset = starts[index]
+      Arrays.push(mutable offsets, offset)
+      while (offset < length && Str.byteAt(source, offset) != 10) {
+        offset = Str.nextChar(source, offset)
+        Arrays.push(mutable offsets, offset)
+      }
+    }
+    Arrays.push(mutable characters, offsets)
+  }
+  return LineTable { starts, ascii, characters }
+}
+
+export function getPositionOffset(source: string, lines: LineTable, pos: Pos): int {
+  if (pos.line < 1 || pos.line > Arrays.length(lines.starts)) {
     return getOffset(source, pos)
   }
   const length = Str.length(source)
-  let offset = lineStarts[pos.line - 1]
-  for (let column = 1; column < pos.column && offset < length; column++) {
+  let offset = lines.starts[pos.line - 1]
+  // Columns count characters; in an ASCII line they are bytes.
+  if (lines.ascii[pos.line - 1]) {
+    const target = offset + (pos.column > 1 ? pos.column - 1 : 0)
+    return target < length ? target : length
+  }
+  const offsets = lines.characters[pos.line - 1]
+  const steps = pos.column - 1
+  if (steps < 1) {
+    return offset
+  }
+  if (steps < Arrays.length(offsets)) {
+    return offsets[steps]
+  }
+  // Past the end of the line the columns go on into the next line.
+  offset = offsets[Arrays.length(offsets) - 1]
+  for (let column = Arrays.length(offsets); column <= steps && offset < length; column++) {
     offset = Str.nextChar(source, offset)
   }
   return offset
@@ -86,23 +132,23 @@ export function getPositionOffset(source: string, lineStarts: Array<int>, pos: P
 
 export function getCommentOffsets(
   source: string,
-  lineStarts: Array<int>,
+  lines: LineTable,
   comments: Array<Comment>,
   atEnd: bool,
 ): Array<int> uses alloc {
   let offsets: Array<int> = []
   for (const comment of Arrays.values(comments)) {
     if (atEnd) {
-      Arrays.push(mutable offsets, getPositionOffset(source, lineStarts, comment.end))
+      Arrays.push(mutable offsets, getPositionOffset(source, lines, comment.end))
     } else {
-      Arrays.push(mutable offsets, getPositionOffset(source, lineStarts, comment.pos))
+      Arrays.push(mutable offsets, getPositionOffset(source, lines, comment.pos))
     }
   }
   return offsets
 }
 
 export function getPrinterOffset(printer: Printer, pos: Pos): int {
-  return getPositionOffset(printer.source, printer.lineStarts, pos)
+  return getPositionOffset(printer.source, printer.lines, pos)
 }
 
 export function isNewlineAfter(source: string, offset: int): bool {
@@ -385,7 +431,7 @@ export function hasTrailingLineCommentBefore(
     if (
       attached.placement is Placement.Trailing &&
         !(comment.kind is CommentKind.Block) &&
-        getOffset(printer.source, comment.pos) < limit
+        getPrinterOffset(printer, comment.pos) < limit
     ) {
       return true
     }
@@ -414,7 +460,7 @@ export function hasLeadingEndingLine(printer: Printer, anchor: string): bool use
     if (!(comment.kind is CommentKind.Block)) {
       return true
     }
-    if (isNewlineAfter(printer.source, getOffset(printer.source, comment.end))) {
+    if (isNewlineAfter(printer.source, getPrinterOffset(printer, comment.end))) {
       return true
     }
   }
@@ -463,7 +509,7 @@ export function getLeadingBefore(
 ): Array<int> uses alloc {
   let indexes: Array<int> = []
   for (const index of Arrays.values(getLeading(printer, anchor))) {
-    if (getOffset(printer.source, printer.trivia.comments[index].pos) < offset) {
+    if (getPrinterOffset(printer, printer.trivia.comments[index].pos) < offset) {
       Arrays.push(mutable indexes, index)
     }
   }
@@ -513,7 +559,7 @@ export function moveLineCommentsToTrailing(
     let hasMoved = false
     for (const item of Arrays.values(getAttached(printer, key))) {
       const comment = printer.trivia.comments[item.comment]
-      const endOffset = getOffset(printer.source, comment.end)
+      const endOffset = getPrinterOffset(printer, comment.end)
       const sharesLine =
         comment.kind is CommentKind.Block && !isNewlineAfter(printer.source, endOffset)
       // What follows a moved comment moves with it, to keep the order.
@@ -760,7 +806,7 @@ export function printLeadingComments(printer: Printer, anchor: string): Doc uses
     if (position + 1 < Arrays.length(leading)) {
       nextKey = getCommentKey(leading[position + 1])
     }
-    const endOffset = getOffset(printer.source, comment.end)
+    const endOffset = getPrinterOffset(printer, comment.end)
     if (comment.kind is CommentKind.Block && !isNewlineAfter(printer.source, endOffset)) {
       Arrays.push(mutable parts, Docs.text(" "))
     } else {
@@ -813,7 +859,7 @@ export function withComments(
       // came out of the statement, to keep the order of the comments.
       if (
         substring(anchor, 0, 1) == "s" &&
-          isNewlineAfter(printer.source, getOffset(printer.source, comment.end))
+          isNewlineAfter(printer.source, getPrinterOffset(printer, comment.end))
       ) {
         Arrays.push(
           mutable parts,
@@ -877,7 +923,7 @@ export function hoistTrailingCommentsBetween(
       continue
     }
     const comment = printer.trivia.comments[attached.comment]
-    const commentStart = getOffset(printer.source, comment.pos)
+    const commentStart = getPrinterOffset(printer, comment.pos)
     if (commentStart >= limit || commentStart < first) {
       continue
     }
@@ -915,7 +961,7 @@ export function hoistTrailingCommentsBetween(
     inline: Docs.concat(inlines),
     suffix: Docs.concat(suffixes),
     count: Arrays.length(taken),
-    start: getOffset(printer.source, printer.trivia.comments[taken[0]].pos),
+    start: getPrinterOffset(printer, printer.trivia.comments[taken[0]].pos),
     hasLine,
   }
 }
@@ -927,7 +973,7 @@ export function getTrailingLineStart(printer: Printer, anchor: string, limit: in
       continue
     }
     const comment = printer.trivia.comments[attached.comment]
-    const start = getOffset(printer.source, comment.pos)
+    const start = getPrinterOffset(printer, comment.pos)
     if (!(comment.kind is CommentKind.Block) && start < limit) {
       return start
     }
@@ -943,7 +989,7 @@ export function getTrailingLineEnd(printer: Printer, anchor: string): int uses a
     }
     const comment = printer.trivia.comments[attached.comment]
     if (!(comment.kind is CommentKind.Block)) {
-      return getOffset(printer.source, comment.end)
+      return getPrinterOffset(printer, comment.end)
     }
   }
   return -1
@@ -966,7 +1012,7 @@ export function adoptTrailingComments(
   let adopted: Array<Attached> = []
   for (const item of Arrays.values(getAttached(printer, fromAnchor))) {
     const comment = printer.trivia.comments[item.comment]
-    if (item.placement is Placement.Trailing && getOffset(printer.source, comment.pos) >= offset) {
+    if (item.placement is Placement.Trailing && getPrinterOffset(printer, comment.pos) >= offset) {
       Arrays.push(mutable adopted, Attached { comment: item.comment, placement })
     } else {
       Arrays.push(mutable kept, item)

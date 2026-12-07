@@ -9,7 +9,8 @@
 // (with and without the final line end); this suite starts it once per sample and reads
 // its report. NARRA_FMT_COMMENTS_STRIDE sets how many of the samples outside
 // testdata/fmt are tried (one in STRIDE, default 8; 1: every sample). The `known-failures` case
-// checks every entry of KNOWN_FAILURES directly.
+// checks every entry of KNOWN_FAILURES directly. A sample over 20000 bytes is left out of the sweep,
+// which takes time with the square of the size.
 import { splitString } from "testrunner/textops"
 import * as Arrays from "std/array"
 import * as Env from "std/env"
@@ -25,6 +26,7 @@ import * as Files from "testrunner/files"
 
 const STRIDE_VARIABLE = "NARRA_FMT_COMMENTS_STRIDE"
 const DEFAULT_STRIDE = 8
+const MAX_SAMPLE_BYTES = 20000
 const DEFAULT_SEED = 20261203
 
 struct KnownFailure {
@@ -44,7 +46,7 @@ export function collectCases(context: Context): Array<TestCase> uses io, alloc {
   }
   for (const path of Arrays.values(Files.findSources(context.testdata))) {
     const relative = Files.relativePath(context.repository, path)
-    if (!Str.contains(path, "/fmt/") && isSampled(relative)) {
+    if (!Str.contains(path, "/fmt/") && isSampled(relative) && !isLarge(path)) {
       Arrays.push(mutable cases, makeCase(context, path, "file"))
     }
   }
@@ -55,6 +57,14 @@ export function collectCases(context: Context): Array<TestCase> uses io, alloc {
     variant: "known",
   })
   return cases
+}
+
+// The sweep formats the file once for each token gap, so its time grows with the square of the size.
+function isLarge(path: string): bool uses io, alloc {
+  if (Fs.readText(path) is Ok(text)) {
+    return Str.length(text) > MAX_SAMPLE_BYTES
+  }
+  return false
 }
 
 function makeCase(context: Context, path: string, variant: string): TestCase uses alloc {

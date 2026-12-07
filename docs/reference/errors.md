@@ -449,6 +449,16 @@ Fix: move the generator to the module level, write `yield value`, or put the `yi
 
 Fix: write a parameter name after `from`, as in `function first(items: Array<Item>): Item from items`, or remove `from`.
 
+#### E0048
+
+```text
+this code is nested or chained too deeply: at most %s levels of nesting or %s links of a chain, fewer when both occur; split it into smaller parts
+```
+
+Expressions, statements, patterns and types may go only so deep, so that every pass of the compiler and the language server stays within its stack. A level of nesting (a call, a parenthesis, an array, a closure, a block, a pattern or a type inside another) counts two, and each link of a chain of operators, `else if` branches, calls or member accesses counts one. The limit is 1600, so code may nest 800 levels or chain 1600 links, fewer when both occur.
+
+Fix: split the code into smaller parts, for example with local names or helper functions.
+
 ## E0100 to E0199: Declarations and types
 
 #### E0100
@@ -2994,6 +3004,16 @@ an array pattern needs an Array or FixedArray value, found %s
 An array pattern such as `[first, ...rest]` matches an Array or FixedArray value, and the value here is neither.
 
 Fix: match the value with a pattern of its own type.
+
+#### E0727
+
+```text
+this match has too many arms and columns to check; split it into smaller matches
+```
+
+Checking that a `match` covers every value and that no arm is unreachable takes work that grows with the number of arms and columns, mostly when many columns hold `_`. This match goes past the work limit.
+
+Fix: split the match into smaller matches, or match on fewer values at once.
 
 ## E0800 to E0899: Effects
 

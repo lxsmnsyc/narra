@@ -78,8 +78,8 @@ import {
   hasDanglingLineComment,
   trailingComma,
   printUses,
-  getOffset,
-  getLineStarts,
+  getPrinterOffset,
+  getLineTable,
   getPositionOffset,
   getCommentOffsets,
   hasBlankBefore,
@@ -336,7 +336,7 @@ function normalizeLineEnds(text: string): string uses alloc {
   if (lexed is Err(_)) {
     return Str.replace(text, "\r\n", "\n")
   }
-  const lineStarts = getLineStarts(text)
+  const lines = getLineTable(text)
   let builder = Str.builder()
   let copied = 0
   for (const token of Arrays.values(lexed.value)) {
@@ -347,11 +347,11 @@ function normalizeLineEnds(text: string): string uses alloc {
     ) {
       continue
     }
-    const start = getPositionOffset(text, lineStarts, Pos {
+    const start = getPositionOffset(text, lines, Pos {
       line: token.line,
       column: token.column,
     })
-    const end = getPositionOffset(text, lineStarts, Pos {
+    const end = getPositionOffset(text, lines, Pos {
       line: token.endLine,
       column: token.endColumn,
     })
@@ -395,7 +395,7 @@ function createPrinter(
   trivia: Trivia,
   config: FmtConfig,
 ): Printer from trivia uses alloc {
-  const lineStarts = getLineStarts(source)
+  const lines = getLineTable(source)
   const options = Options {
     printWidth: config.printWidth,
     tabWidth: config.tabWidth,
@@ -409,9 +409,9 @@ function createPrinter(
     printPattern: Exprs.printPattern,
     printType: Exprs.printType,
     printBlock,
-    lineStarts,
-    commentStarts: getCommentOffsets(source, lineStarts, trivia.comments, false),
-    commentEnds: getCommentOffsets(source, lineStarts, trivia.comments, true),
+    lines,
+    commentStarts: getCommentOffsets(source, lines, trivia.comments, false),
+    commentEnds: getCommentOffsets(source, lines, trivia.comments, true),
   }
 }
 
@@ -1539,7 +1539,7 @@ function takeLabelComments(
   }
   const keywordOffset = findKeywordOffset(
     printer.source,
-    getOffset(printer.source, pos) + Str.length(label),
+    getPrinterOffset(printer, pos) + Str.length(label),
   )
   let parts: Array<Doc> = [prefix]
   for (const anchor of Arrays.values(anchors)) {
@@ -1579,13 +1579,13 @@ function printWhile(
 }
 
 function hasLineCommentBetween(printer: Printer, start: Pos, end: Pos): bool uses alloc {
-  const startOffset = getOffset(printer.source, start)
-  const endOffset = getOffset(printer.source, end)
+  const startOffset = getPrinterOffset(printer, start)
+  const endOffset = getPrinterOffset(printer, end)
   for (const comment of Arrays.values(printer.trivia.comments)) {
     if (comment.kind is CommentKind.Block) {
       continue
     }
-    const offset = getOffset(printer.source, comment.pos)
+    const offset = getPrinterOffset(printer, comment.pos)
     if (offset > startOffset && offset < endOffset) {
       return true
     }
@@ -1777,7 +1777,7 @@ function takeTernaryComments(
   if (end is None) {
     return none
   }
-  const endOffset = getOffset(printer.source, end.value)
+  const endOffset = getPrinterOffset(printer, end.value)
   // The comments start after the `return`.
   let startOffset = getStartOffset(printer, condition)
   while (startOffset > 0) {
@@ -1824,7 +1824,7 @@ function isTernaryReturn(printer: Printer, statement: Stmt): bool {
     }
     // The parser makes this if from `return c ? a : b`, with the position of the `?` (63), where a
     // real if has `if`.
-    return getByteAt(printer.source, getOffset(printer.source, pos)) == 63
+    return getByteAt(printer.source, getPrinterOffset(printer, pos)) == 63
   }
   return false
 }
@@ -1853,7 +1853,7 @@ function printTernaryBranch(printer: Printer, block: Block): Doc from printer us
   }
   const chain = printTernaryChain(printer, statement)
   // A conditional of its own keeps the parentheses it was written in.
-  if (isAfterOpenParenthesis(printer, getOffset(printer.source, block.pos))) {
+  if (isAfterOpenParenthesis(printer, getPrinterOffset(printer, block.pos))) {
     return Docs.concat([text("("), chain, text(")")])
   }
   return chain

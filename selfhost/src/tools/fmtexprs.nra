@@ -745,6 +745,10 @@ function printBinary(printer: Printer, expression: Expr): Document from printer 
 // A chain of members, calls and indexes at least this long is printed as one flat list of parts.
 const FLAT_CHAIN_LINKS = 64
 
+// A flat chain with more links than the longest chain that fits on one line is printed one
+// member per line, so its line stays under the limit on the width of a source line.
+const BROKEN_CHAIN_LINKS = 1600
+
 function isPlainChain(printer: Printer, expression: Expr): bool uses alloc {
   // A chain that has no comment and no parentheses on its way down, and is long enough to nest
   // its documents deeper than the stack allows.
@@ -790,10 +794,24 @@ function printFlatChain(printer: Printer, expression: Expr): Document from print
       isDone = false
     }
   }
+  const isBroken = Arrays.length(links) > BROKEN_CHAIN_LINKS
+  let afterCall = false
   let parts: Array<Document> = [printWithMinimum(printer, current, PRIMARY_PRECEDENCE)]
   for (let position = Arrays.length(links) - 1; position >= 0; position--) {
-    match (links[position]) {
-      Expr.FieldExpr(_, _, _, name) => Arrays.push(mutable parts, createText(`.${name}`))
+    const link = links[position]
+    match (link) {
+      Expr.FieldExpr(_, _, _, name) => {
+        if (isBroken && !afterCall) {
+          // The dot stays at the end of the line, so the break needs no parentheses.
+          Arrays.push(mutable parts, createText("."))
+          Arrays.push(
+            mutable parts,
+            createIndent(createConcat([Document.HardLine, createText(name)])),
+          )
+        } else {
+          Arrays.push(mutable parts, createText(`.${name}`))
+        }
+      }
       Expr.IndexExpr(_, _, _, index) => Arrays.push(mutable parts, printIndex(printer, index))
       Expr.CallExpr(_, _, _, typeArguments, arguments) => {
         Arrays.push(mutable parts, printTypeArguments(printer, typeArguments))
@@ -801,6 +819,7 @@ function printFlatChain(printer: Printer, expression: Expr): Document from print
       }
       _ => {}
     }
+    afterCall = link is Expr.CallExpr(_, _, _, _, _)
   }
   return createConcat(parts)
 }

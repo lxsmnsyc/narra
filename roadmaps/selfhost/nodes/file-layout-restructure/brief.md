@@ -49,7 +49,7 @@ Rename and regroup them by feature, for example `tools/fmt/gaps.nra`, `tools/fmt
 
 ## Story (2026-12-15)
 
-The maintainer chose to run the restructure before the hardening and open-work nodes, and added the import alias rule: `import * as regex from "std/regex"`, lowercase and named after the module, as in Node/TypeScript. Children: `layout-map` (the approved map), `layout-compiler-core`, `layout-compiler-tools`, `layout-tests-scripts`, `layout-packages`, `import-aliases-compiler`, `import-aliases-std-docs`. They land as commits on `feat/file-layout-restructure`; the story is one pull request to `main`. Start it when no compiler PR is open.
+The maintainer chose to run the restructure before the hardening and open-work nodes, and added the import alias rule: `import * as regex from "std/regex"`, lowercase and named after the module, as in Node/TypeScript. Children: `layout-map` (the approved map), `layout-compiler-core`, `layout-compiler-tools`, `layout-tests-scripts`, `layout-packages`, `import-aliases-compiler` and `import-aliases-std-docs` (both dropped), `layout-stale-names`. They land as commits on `feat/file-layout-restructure`; the story is one pull request to `main`. Start it when no compiler PR is open.
 
 ## Acceptance
 

@@ -1,7 +1,7 @@
 ---
 id: import-aliases-std-docs
 title: "Lowercase import aliases in std, packages, examples, docs and samples"
-status: todo
+status: dropped
 priority: should
 type: feature
 story: file-layout-restructure
@@ -58,3 +58,7 @@ Same rewrite as `import-aliases-compiler` for `std/src`, `std/tests`, `packages/
 
 - [ ] No PascalCase namespace alias left in the repo outside history files (CHANGELOGs, roadmap logs).
 - [ ] `sh scripts/test.sh` passes; `guide` and `spec` suites pass; website builds (`pnpm build` in `website/`).
+
+## Dropped (2026-12-15)
+
+The maintainer chose to keep the PascalCase aliases in place (`import * as Arrays from "std/array"`): camelCase would have been the convention, but the rewrite (about 3,700 imports) is not worth it now.

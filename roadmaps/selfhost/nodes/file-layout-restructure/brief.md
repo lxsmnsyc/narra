@@ -54,4 +54,4 @@ The maintainer chose to run the restructure before the hardening and open-work n
 ## Acceptance
 
 - [ ] Every child done; `sh scripts/test.sh` and the fixed point pass on the story branch.
-- [ ] No flat run-together file names left in the mapped folders; no PascalCase namespace alias left.
+- [ ] No flat run-together file names left in the mapped folders. (Namespace aliases stay PascalCase: the alias rewrite was dropped on 2026-12-15.)

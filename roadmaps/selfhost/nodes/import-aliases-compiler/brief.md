@@ -1,7 +1,7 @@
 ---
 id: import-aliases-compiler
 title: "Lowercase import aliases in the compiler and test runner"
-status: todo
+status: dropped
 priority: should
 type: feature
 story: file-layout-restructure
@@ -47,3 +47,7 @@ Rewrite every namespace import in `selfhost/src` and `selfhost/tests/src` to the
 - [ ] The type-name alias hint suggests the alias of the contract table (`byteStrings`, not `bytess`).
 - [ ] No PascalCase namespace alias left in these folders (`grep -rE 'import \* as [A-Z]'` is empty).
 - [ ] `sh scripts/test.sh` passes; fixed point; differential reports no difference.
+
+## Dropped (2026-12-15)
+
+The maintainer chose to keep the PascalCase aliases in place (`import * as Arrays from "std/array"`): camelCase would have been the convention, but the rewrite (about 3,700 imports) is not worth it now.

@@ -538,6 +538,8 @@ One row per tracked file. Check it with `python3 roadmaps/selfhost/nodes/layout-
 
 ### Import alias rule
 
+**Not applied (maintainer, 2026-12-15, later the same day):** the aliases stay PascalCase as they are (`import * as Arrays from "std/array"`). camelCase would have been the convention for a TypeScript-like language, but the rewrite is dropped. Nodes `import-aliases-compiler` and `import-aliases-std-docs` are dropped. The table below is kept as a record only.
+
 Approved by the maintainer on 2026-12-15 as drafted: plural aliases for type names and keywords, `byteStrings` for `std/bytes`, hub files beside their folders, the whole repo (testdata, goldens, docs, SPEC.md, skills, website) in this story, package check files in `check/` with `entry = "check/main.run"`. `bytes` is a built-in type, not a keyword. The compiler's hint for a type-name alias must suggest the alias of this table (it suggests `bytess` today); `import-aliases-compiler` changes it.
 
 Maintainer, 2026-12-15. A namespace import uses a lowercase alias named after the module, as in Node and TypeScript: `import * as regex from "std/regex"`, not `Regexes`, `Arrays`, `Str` or `Options`. The alias is the last segment of the module path. Exceptions follow below. Named imports (`import { Cell } from "std/cell"`) and package imports (`import { Request } from "http/request"`) are not aliases and do not change. A package module imported as a namespace follows the same rule: `import * as request from "http/request"`.

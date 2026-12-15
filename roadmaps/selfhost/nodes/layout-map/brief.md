@@ -1,7 +1,7 @@
 ---
 id: layout-map
 title: "Old-to-new path map and import alias rule"
-status: todo
+status: active
 priority: should
 type: contract
 story: file-layout-restructure

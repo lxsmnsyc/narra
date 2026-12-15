@@ -37,6 +37,8 @@ const CASES = [
   "tag",
   "status",
   "status-moves",
+  "compiler-member",
+  "release-mode",
 ]
 
 const GIT_ENVIRONMENT = [
@@ -117,6 +119,10 @@ export function runCase(context: Context, testCase: TestCase): Result<bool, stri
     checkStatus(context, scratch, mutable failures)
   } else if (name == "status-moves") {
     checkStatusMoves(context, scratch, mutable failures)
+  } else if (name == "compiler-member") {
+    checkCompilerMember(context, scratch, mutable failures)
+  } else if (name == "release-mode") {
+    checkReleaseMode(context, scratch, mutable failures)
   } else {
     failures = [`unknown case ${name}`]
   }
@@ -1165,4 +1171,148 @@ function checkStatusMoves(
   const dash = runChangeset(context, root, ["status", "--since=-x"])
   checkCode(mutable failures, "a ref with a leading dash", dash, 1)
   checkHas(mutable failures, "the dash is named", dash, "dash")
+}
+
+// A scratch repository with the compiler as a member (folder selfhost, name narrac) and one
+// package, committed on main.
+function createCompilerRepository(
+  scratch: Scratch,
+  name: string,
+  mutable failures: Array<string>,
+): string uses io, alloc {
+  const root = Path.join(scratch.work, name)
+  writeRoot(root, ["selfhost", "core"])
+  writeMember(root, "selfhost", "narrac", "0.3.3", [])
+  writePackage(root, "core", "0.1.0", [])
+  expectGit(mutable failures, "init", root, ["init", "-b", "main"])
+  expectGit(mutable failures, "add", root, ["add", "."])
+  expectGit(mutable failures, "commit", root, ["commit", "-m", "start"])
+  return root
+}
+
+function checkCompilerMember(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = createCompilerRepository(scratch, "compiler", mutable failures)
+  // A dry run names the tags and creates none; the compiler's tag has no member name in it
+  const dry = runChangeset(context, root, ["tag", "--dry-run"])
+  checkCode(mutable failures, "tag --dry-run", dry, 0)
+  check(
+    mutable failures,
+    "the compiler is v<version>",
+    Arrays.contains(listLines(dry), "would create tag v0.3.3"),
+  )
+  check(
+    mutable failures,
+    "a package is <name>/v<version>",
+    Arrays.contains(listLines(dry), "would create tag core/v0.1.0"),
+  )
+  check(
+    mutable failures,
+    "a dry run creates no tag",
+    Arrays.length(listLines(runGit(root, ["tag", "--list"]))) == 0,
+  )
+  const created = runChangeset(context, root, ["tag"])
+  checkCode(mutable failures, "tag", created, 0)
+  const tags = listLines(runGit(root, ["tag", "--list"]))
+  check(mutable failures, "tag v0.3.3", Arrays.contains(tags, "v0.3.3"))
+  check(mutable failures, "tag core/v0.1.0", Arrays.contains(tags, "core/v0.1.0"))
+  check(mutable failures, "no narrac/ tag", !Arrays.contains(tags, "narrac/v0.3.3"))
+  const nothing = runChangeset(context, root, ["tag", "--dry-run"])
+  checkText(mutable failures, "all tagged", Str.trim(nothing.output), "no tags to create")
+  // A minor change moves the compiler version and its new tag
+  writeChangeset(root, "one", "---\n\"narrac\": minor\n---\n\nAdd a thing.\n")
+  const status = runChangeset(context, root, ["status"])
+  check(
+    mutable failures,
+    "the compiler is released",
+    Arrays.contains(listLines(status), "narrac 0.3.3 -> 0.4.0 (minor)"),
+  )
+  const versioned = runChangeset(context, root, ["version"])
+  checkCode(mutable failures, "version", versioned, 0)
+  check(
+    mutable failures,
+    "the manifest holds the new version",
+    Str.contains(readOrEmpty(Path.join(root, "selfhost/narra.toml")), "version = \"0.4.0\""),
+  )
+  const next = runChangeset(context, root, ["tag"])
+  check(
+    mutable failures,
+    "the new compiler tag",
+    Arrays.contains(listLines(next), "created tag v0.4.0"),
+  )
+}
+
+function runReleaseMode(context: Context, root: string): CommandResult uses io, alloc {
+  const script = Path.join(context.repository, "scripts/release-mode.sh")
+  let command = copy(Shell.newCommand("sh", [script, context.narrac]))
+  command.directory = root
+  command.environment = GIT_ENVIRONMENT
+  return Shell.runCommand(command)
+}
+
+function checkReleaseMode(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = createCompilerRepository(scratch, "mode", mutable failures)
+  // An untagged version and no changeset: publish, with the compiler version
+  const publish = runReleaseMode(context, root)
+  checkCode(mutable failures, "publish", publish, 0)
+  check(mutable failures, "publish mode", Arrays.contains(listLines(publish), "mode=publish"))
+  check(
+    mutable failures,
+    "publish names the compiler version",
+    Arrays.contains(listLines(publish), "compiler-version=0.3.3"),
+  )
+  // A package tag alone publishes with no compiler version
+  expectGit(mutable failures, "tag the compiler", root, ["tag", "v0.3.3"])
+  const packageOnly = runReleaseMode(context, root)
+  check(
+    mutable failures,
+    "a package alone publishes",
+    Arrays.contains(listLines(packageOnly), "mode=publish"),
+  )
+  check(
+    mutable failures,
+    "no compiler version",
+    Arrays.contains(listLines(packageOnly), "compiler-version="),
+  )
+  // Everything tagged: none
+  expectGit(mutable failures, "tag the package", root, ["tag", "core/v0.1.0"])
+  const none = runReleaseMode(context, root)
+  check(mutable failures, "none mode", Arrays.contains(listLines(none), "mode=none"))
+  // A README alone is not a changeset
+  const _readme = writeFile(Path.join(root, ".changeset/README.md"), "# Changesets\n")
+  const readme = runReleaseMode(context, root)
+  check(
+    mutable failures,
+    "README is not a changeset",
+    Arrays.contains(listLines(readme), "mode=none"),
+  )
+  // A pending changeset wins, even with an untagged version
+  writeChangeset(root, "one", "---\n\"core\": patch\n---\n\nFix.\n")
+  expectGit(mutable failures, "untag", root, ["tag", "-d", "core/v0.1.0"])
+  const version = runReleaseMode(context, root)
+  check(mutable failures, "version mode", Arrays.contains(listLines(version), "mode=version"))
+  // The output file gets the same lines
+  let command = copy(
+    Shell.newCommand("sh", [
+      Path.join(context.repository, "scripts/release-mode.sh"),
+      context.narrac,
+    ]),
+  )
+  command.directory = root
+  command.environment = copy(GIT_ENVIRONMENT)
+  Arrays.push(mutable command.environment, "GITHUB_OUTPUT=github-output.txt")
+  const written = Shell.runCommand(command)
+  checkCode(mutable failures, "with GITHUB_OUTPUT", written, 0)
+  check(
+    mutable failures,
+    "the output file has the mode",
+    Str.contains(readOrEmpty(Path.join(root, "github-output.txt")), "mode=version\n"),
+  )
 }

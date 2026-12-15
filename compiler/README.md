@@ -51,7 +51,7 @@ Set `NARRA_CHECK_LEAKS=1` when running a program to report allocations that are 
 
 ## Releases
 
-`narrac changeset add | status | version | tag` (`selfhost/src/tools/changeset*.nra`) releases the members of a workspace: changeset files under `.changeset/`, new `version` lines, `CHANGELOG.md` sections and `<name>/v<version>` git tags that are never pushed. The members, their `*` and `!` entries and their `workspace = true` dependencies come from the driver (`selfhost/src/driver/workspace.nra`), so a workspace the compiler rejects is rejected here with the same code. The text edit of the `version` line is the only manifest write. The `changeset` suite of the test runner checks it on fixture workspaces (`testdata/changeset`) and scratch git repositories. `narra.toml` has no key for it: there is no config for groups or prereleases.
+`narrac changeset add | status | version | tag` (`selfhost/src/tools/changeset*.nra`) releases the members of a workspace: changeset files under `.changeset/`, new `version` lines, `CHANGELOG.md` sections and `<name>/v<version>` git tags (`v<version>` for the member `narrac`, the compiler) that are never pushed by the command. The members, their `*` and `!` entries and their `workspace = true` dependencies come from the driver (`selfhost/src/driver/workspace.nra`), so a workspace the compiler rejects is rejected here with the same code. The text edit of the `version` line is the only manifest write. The `changeset` suite of the test runner checks it on fixture workspaces (`testdata/changeset`) and scratch git repositories. `narra.toml` has no key for it: there is no config for groups or prereleases.
 
 ## Formatting
 

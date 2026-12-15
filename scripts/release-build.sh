@@ -16,7 +16,9 @@
 # is built into narrac, so the archive has no std/ folder.
 # narrac --version prints <version>: the script builds the release binary from a copy of
 # selfhost/ whose selfhost/src/driver/version.nra holds the version. The seed and bootstrap
-# builds keep dev.
+# builds keep dev. <version> must be the version in selfhost/narra.toml (the release version
+# `narrac changeset version` set), so the tag, the manifest and --version cannot disagree. A
+# version that ends in -test is a trial of the build and is not checked.
 # <name> is <os>-<arch> or <os>-<arch>-musl, in lower case: macos-arm64, macos-x86_64,
 # linux-x86_64, linux-arm64, linux-x86_64-musl, linux-arm64-musl, windows-x86_64.
 # NARRA_DIST picks the output folder (default: dist/ in the repository).
@@ -113,6 +115,18 @@ case "$version" in
   *[!0-9A-Za-z._-]*)
     echo "release-build: the version may hold only letters, digits, . _ -: $version" >&2
     exit 2
+    ;;
+esac
+
+# The release version is the one in the manifest of the compiler.
+case "$version" in
+  *-test) ;;
+  *)
+    manifest_version=$(sed -n '/^\[package\]/,/^\[/{s/^version *= *"\(.*\)".*$/\1/p;}' "$root/selfhost/narra.toml")
+    if [ "$version" != "$manifest_version" ]; then
+      echo "release-build: version $version is not the version in selfhost/narra.toml ($manifest_version)" >&2
+      exit 2
+    fi
     ;;
 esac
 

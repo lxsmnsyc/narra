@@ -25,7 +25,7 @@ import { splitString } from "narrac/driver/textops"
 import { addSection, renderSection } from "narrac/tools/changesetlog"
 import { createTag, listChangedFiles, listTags } from "narrac/tools/changesetgit"
 import { Release, planReleases } from "narrac/tools/changesetrelease"
-import { Member, loadMembers, replaceVersion } from "narrac/tools/changesetmembers"
+import { Member, formatTag, loadMembers, replaceVersion } from "narrac/tools/changesetmembers"
 
 /// What a command did: the exit code and the lines it prints.
 export struct Outcome {
@@ -376,7 +376,7 @@ function finishJournal(journalPath: string): Result<bool, string> uses io, alloc
   return Ok(true)
 }
 
-export function createTags(root: string): Outcome uses io, alloc {
+export function createTags(root: string, dryRun: bool): Outcome uses io, alloc {
   const members = loadMembers(root)
   if (members is Err(message)) {
     return fail([message])
@@ -387,8 +387,12 @@ export function createTags(root: string): Outcome uses io, alloc {
   }
   let lines: Array<string> = []
   for (const member of members.value) {
-    const tag = `${member.name}/v${member.version}`
+    const tag = formatTag(member)
     if (!Arrays.contains(existing.value, tag)) {
+      if (dryRun) {
+        Arrays.push(mutable lines, `would create tag ${tag}`)
+        continue
+      }
       const created = createTag(root, tag)
       if (created is Err(message)) {
         Arrays.push(mutable lines, message)
@@ -422,7 +426,13 @@ function describeCommands(): Command uses alloc {
         ],
       },
       Command { name: "version", summary: "Apply the pending changesets." },
-      Command { name: "tag", summary: "Create the git tags that do not exist yet." },
+      Command {
+        name: "tag",
+        summary: "Create the git tags that do not exist yet.",
+        flags: [
+          Flag { name: "dry-run", help: "print the tags that would be created, create none" },
+        ],
+      },
     ],
   }
 }
@@ -452,7 +462,7 @@ function runParsed(parsed: Parsed): int uses io, alloc {
   if (command == "version") {
     return printOutcome(applyVersion("."))
   }
-  return printOutcome(createTags("."))
+  return printOutcome(createTags(".", Args.has(parsed, "dry-run")))
 }
 
 // The arguments are the whole command line: `narrac changeset <command> ...`.

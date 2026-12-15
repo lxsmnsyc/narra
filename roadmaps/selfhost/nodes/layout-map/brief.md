@@ -1,7 +1,7 @@
 ---
 id: layout-map
 title: "Old-to-new path map and import alias rule"
-status: active
+status: done
 priority: should
 type: contract
 story: file-layout-restructure
@@ -44,6 +44,6 @@ Write `contracts/file-layout.md` (audience public): the full map from every curr
 
 ## Acceptance
 
-- [ ] Every file under the listed folders appears once in the map; a script in the node folder checks it against `git ls-files`.
-- [ ] The alias rule names every std module and its alias, with the clash rule.
-- [ ] Maintainer approval recorded as `approved:` in the contract.
+- [x] Every file under the listed folders appears once in the map; a script in the node folder checks it against `git ls-files`.
+- [x] The alias rule names every std module and its alias, with the clash rule.
+- [x] Maintainer approval recorded as `approved:` in the contract.

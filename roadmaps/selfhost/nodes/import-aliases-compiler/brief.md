@@ -44,5 +44,6 @@ Rewrite every namespace import in `selfhost/src` and `selfhost/tests/src` to the
 
 ## Acceptance
 
+- [ ] The type-name alias hint suggests the alias of the contract table (`byteStrings`, not `bytess`).
 - [ ] No PascalCase namespace alias left in these folders (`grep -rE 'import \* as [A-Z]'` is empty).
 - [ ] `sh scripts/test.sh` passes; fixed point; differential reports no difference.

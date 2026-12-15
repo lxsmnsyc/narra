@@ -1,7 +1,7 @@
 ---
 id: release-automation
 title: "Changesets release flow for the compiler and packages"
-status: todo
+status: active
 priority: should
 type: feature
 story: 

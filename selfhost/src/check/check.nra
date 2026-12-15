@@ -121,7 +121,7 @@ export struct FuncInfo {
   selfType: Option<Type> = None
 }
 
-// A written use of a constrained struct or enum, waiting for flushTypeBounds (typebounds.nra).
+// A written use of a constrained struct or enum, waiting for flushTypeBounds (check/types/bounds.nra).
 export struct TypeBoundCheck {
   pos: Pos
   generic: int
@@ -129,7 +129,7 @@ export struct TypeBoundCheck {
   file: string
 }
 
-// A written Dynamic<Trait>, waiting for flushDynamicTraits (dynamic.nra) to
+// A written Dynamic<Trait>, waiting for flushDynamicTraits (check/traits/dynamic.nra) to
 // check the trait once its functions are resolved.
 export struct DynamicTraitUse {
   pos: Pos
@@ -166,7 +166,7 @@ export enum Ref {
   // (selfhost-check-patterns). A pattern that names a variant records
   // Constructor.
   Narrow(enumIndex: int, variantIndex: int)
-  // Added by selfhost-check-calls (calls.nra, ctors.nra):
+  // Added by selfhost-check-calls (calls.nra, check/calls/constructors.nra):
   Constructor(enumIndex: int, variant: int) // Checker.enums, EnumInfo.variants
   Implementation(block: int, index: int) // Checker.implementations[block].functions[index]
   TraitFunction(traitIndex: int, name: string) // a trait function the compiler implements
@@ -174,7 +174,7 @@ export enum Ref {
   // Added by selfhost-check-closures: a call through a function value.
   Value
   // A constant type parameter used as a value: its value in an instance, or
-  // open in the generic declaration, where the value is not known (constgenerics.nra).
+  // open in the generic declaration, where the value is not known (check/generics/constants.nra).
   ConstantParameter(value: int, open: bool)
 }
 
@@ -326,7 +326,7 @@ export struct BodyInfo {
 
 // The entry point of the recursive body checker. Narra modules cannot
 // import in a cycle and a function value cannot take a mutable parameter,
-// so modules below narrac/check/exprs (calls, patterns, closures, builtins) reach
+// so modules below narrac/check/body/expressions (calls, patterns, closures, builtins) reach
 // expressions and blocks through a type that implements this trait: the
 // functions that need it take `walker: W` with `<W: Walker>`, and
 // narrac/check/body passes its BodyWalker.
@@ -384,7 +384,7 @@ export trait Walker {
     mapKey: Type,
     mapValue: Type,
   ): Type from mapValue uses alloc
-  // Calls and constructors (calls.nra, ctors.nra) sit above narrac/check/exprs,
+  // Calls and constructors (calls.nra, check/calls/constructors.nra) sit above narrac/check/body/expressions,
   // which reaches them through these two. checkConstructorName checks a
   // constructor used as a value (`None`, `Shape.Empty`); enumName is "" for
   // a bare name, and the result is None when no enum has the constructor.
@@ -406,7 +406,7 @@ export trait Walker {
     name: string,
     want: Option<Type>,
   ): Option<Type> from checker uses alloc
-  // A block in value position (narrac/check/stmts).
+  // A block in value position (narrac/check/body/statements).
   function checkBlockExpression(
     walker: Self,
     mutable checker: Checker,
@@ -428,7 +428,7 @@ export trait Walker {
     expression: Expr,
     want: Option<Type>,
   ): Type from checker uses alloc
-  // Std functions with a named check (narrac/std/stdcalls).
+  // Std functions with a named check (narrac/std/calls).
   function checkStdCall(
     walker: Self,
     mutable checker: Checker,
@@ -538,7 +538,7 @@ export struct Checker {
   // package has no errors: the size and alignment of the C value.
   structLayouts: Array<CLayout>
   enumLayouts: Array<CLayout>
-  // The std registry (stdlib.nra), the scope index of each module path,
+  // The std registry (std/registry/library.nra), the scope index of each module path,
   // the package (for unknown-module errors), the std modules the program
   // uses in first-import order (Go's Program.Modules) and the entry
   // function of each binary.
@@ -549,11 +549,11 @@ export struct Checker {
   dependencyNames: Set<string>
   used: Array<string>
   // Set when a module imports a std thread module: the thread checks of
-  // threadcheck.nra run only then.
+  // check/threads.nra run only then.
   threads: bool = false
   entries: Array<EntryInfo>
   entryTargets: Array<EntryTarget>
-  // The body checker (body.nra, exprs.nra, statements.nra). checkingBodies is
+  // The body checker (body.nra, check/body/expressions.nra, statements.nra). checkingBodies is
   // set by `narrac types`; without it the declaration passes skip field
   // defaults, as `narrac declarations` did before bodies existed. bodies lists
   // the checked bodies in the order their checks start; body is the one
@@ -566,14 +566,14 @@ export struct Checker {
   // result of the function being checked (void outside functions), loops
   // the depth of loops, and inTest is set inside a test body.
   checkingBodies: bool = false
-  // Generic structs built since the last default check (resolve.nra's
+  // Generic structs built since the last default check (check/types/resolve.nra's
   // buildGeneric queues them; Go checks their defaults during the build).
   pendingDefaults: Array<int> = []
   // Generic structs whose open default check reported an error, and the struct
   // instances whose defaults of fields that use a type parameter are still to
   // be checked with the instance's types (body.nra's checkInstanceDefaults).
   failedDefaults: Set<int>
-  // Chain nodes checked ahead of their parents (checkExpression in exprs.nra); the parent reads
+  // Chain nodes checked ahead of their parents (checkExpression in check/body/expressions.nra); the parent reads
   // the type recorded.
   prechecked: Set<int>
   pendingInstanceDefaults: Array<int> = []
@@ -657,7 +657,7 @@ export struct Checker {
   // The id of the integer literal directly under a unary minus, or -1: the
   // literal may reach one further below zero.
   negatedLiteralId: int = -1
-  // Generic function instances (instances.nra) in discovery order, found by
+  // Generic function instances (check/generics/instances.nra) in discovery order, found by
   // "<func>|<typeKeys>" in funcInstances. pending is the queue of instances
   // to check (instanceList indexes); checkPending (body.nra) works through
   // it from pendingNext after every module's bodies.
@@ -701,11 +701,11 @@ export struct Checker {
   resultContracts: Map<int, ResultContract>
   bodyContracts: Map<int, ResultContract>
   // The value of each top-level constant that calls an `@const` function, by
-  // Checker.consts index, computed by consteval.nra after the effect pass.
+  // Checker.consts index, computed by check/const/eval.nra after the effect pass.
   constValues: Map<int, ConstValue>
 }
 
-// A value computed while compiling (consteval.nra). Structs and tuples keep
+// A value computed while compiling (check/const/eval.nra). Structs and tuples keep
 // their fields in declaration order; a map keeps its keys and values in
 // insertion order, with the position of each key by its keyText.
 export enum ConstValue {

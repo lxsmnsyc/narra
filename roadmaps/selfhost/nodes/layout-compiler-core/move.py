@@ -46,7 +46,10 @@ def rewrite(files, replacements):
         path = ROOT / name
         if not path.is_file():
             continue
-        text = path.read_text()
+        try:
+            text = path.read_text()
+        except UnicodeDecodeError:
+            continue
         new_text = text
         for pattern, replacement in replacements:
             new_text = pattern.sub(replacement, new_text)
@@ -80,28 +83,51 @@ def rewrite_references():
     files = [
         name
         for name in tracked()
-        if not name.startswith(("roadmaps/", "seed/")) and not name.endswith((".c", ".h"))
+        # Generated files are rewritten by their generator, not here.
+        if not name.startswith(("roadmaps/", "seed/", "selfhost/src/runtime/", "selfhost/src/std/source/"))
+        and not name.endswith((".c", ".h"))
     ]
     changed = rewrite(files, replacements)
     print(f"references rewritten in {changed} files")
 
 
-def list_bare_names():
-    rows = read_rows()
-    for _, old, new in rows:
+def bare_patterns():
+    patterns = []
+    for _, old, new in read_rows():
         base = old.rsplit("/", 1)[1]
         pattern = re.compile(r"(?<![A-Za-z0-9_/-])" + re.escape(base) + r"\.nra\b")
-        for name in tracked():
-            if name.startswith(("roadmaps/", "seed/")):
-                continue
-            path = ROOT / name
-            try:
-                text = path.read_text()
-            except (UnicodeDecodeError, FileNotFoundError):
-                continue
-            for number, line in enumerate(text.splitlines(), 1):
+        patterns.append((base, pattern, new[len("selfhost/src/"):] + ".nra"))
+    return patterns
+
+
+def list_bare_names():
+    patterns = bare_patterns()
+    for name in tracked():
+        if name.startswith(("roadmaps/", "seed/")):
+            continue
+        try:
+            text = (ROOT / name).read_text()
+        except (UnicodeDecodeError, OSError):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            for base, pattern, new in patterns:
                 if pattern.search(line):
-                    print(f"{base}.nra -> {new[len('selfhost/src/'):]}.nra\t{name}:{number}")
+                    print(f"{base}.nra -> {new}\t{name}:{number}")
+
+
+def rewrite_bare_names():
+    # A bare file name becomes its path in selfhost/src (check/body/expressions.nra).
+    # Not in the C runtime and its generated text (that would change emitted C), nor in
+    # the CLAUDE.md files, whose sentences are edited by hand.
+    replacements = [(pattern, new) for _, pattern, new in bare_patterns()]
+    files = [
+        name
+        for name in tracked()
+        if not name.startswith(("roadmaps/", "seed/", "selfhost/runtime/", "selfhost/src/runtime/", "selfhost/src/std/source/"))
+        and not name.endswith(("CLAUDE.md", ".c", ".h"))
+    ]
+    changed = rewrite(files, replacements)
+    print(f"bare names rewritten in {changed} files")
 
 
 if __name__ == "__main__":
@@ -112,5 +138,7 @@ if __name__ == "__main__":
         rewrite_references()
     elif command == "bare":
         list_bare_names()
+    elif command == "bare-apply":
+        rewrite_bare_names()
     else:
         sys.exit(f"unknown command {command}")

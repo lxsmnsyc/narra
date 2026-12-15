@@ -407,7 +407,7 @@ narrac changeset tag
 
 A changeset file has a block of `"member": level` lines between two `---` lines, then the summary:
 
-```md
+```text
 ---
 "core": minor
 "docs": patch
@@ -425,7 +425,7 @@ The rules for the new version:
 
 A release adds this at the top of the member's `CHANGELOG.md`, below its `# <name>` title:
 
-```md
+```text
 ## 0.4.0
 
 ### Minor changes

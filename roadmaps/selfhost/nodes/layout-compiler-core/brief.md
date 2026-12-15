@@ -1,7 +1,7 @@
 ---
 id: layout-compiler-core
 title: "Move syntax, check, emit, runtime and std of the compiler"
-status: active
+status: done
 priority: should
 type: feature
 story: file-layout-restructure
@@ -55,5 +55,5 @@ Apply `contracts/file-layout.md` to `selfhost/src/{syntax,check,emit,runtime,std
 
 ## Acceptance
 
-- [ ] `sh scripts/test.sh` passes; bootstrap fixed point holds; `sh scripts/differential.sh <base>` reports no difference in diagnostics and only symbol-prefix differences in emitted C.
-- [ ] No file of these groups is left at a path the map does not list.
+- [x] `sh scripts/test.sh` passes; bootstrap fixed point holds; `sh scripts/differential.sh <base>` reports no difference in diagnostics and only symbol-prefix differences in emitted C.
+- [x] No file of these groups is left at a path the map does not list.

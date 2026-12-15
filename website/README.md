@@ -15,4 +15,6 @@ pnpm preview   # serves it at http://localhost:4173
 pnpm dev       # serves the pages with live updates
 ```
 
-Vercel deploys `main` only (`vercel.json`), with `website` as the root directory.
+Cloudflare Pages deploys `main` to https://narra-lang.pages.dev. Its project settings: root directory `website`, build command `sh scripts/pages-build.sh`, output directory `dist/client`, production branch `main`, preview deployments off, environment variable `PNPM_VERSION=12.14.0` (the `packageManager` version; Node comes from `.node-version`), and build watch paths `website/*`, `docs/*`, `SPEC.md`, `packages/*/README.md`, `editors/textmate/*`, `seed/*`, `std/src/*`.
+
+The old Vercel project (https://narra-lang.vercel.app) only redirects every path to the new domain (`vercel.json`), so old links keep working.

@@ -6,15 +6,10 @@ import markdown from './plugins/markdown.ts';
 import search from './plugins/search.ts';
 
 /**
- * The address of the site, for link previews, which need absolute URLs. `SITE_URL` sets it.
- * On Vercel it is the production domain of the project.
+ * The address of the site, for link previews, which need absolute URLs. `SITE_URL` overrides the
+ * production domain, for a preview or another host.
  */
-const siteUrl = (
-  process.env.SITE_URL ??
-  (process.env.VERCEL_PROJECT_PRODUCTION_URL
-    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-    : 'http://localhost:5173')
-).replace(/\/$/, '');
+const siteUrl = (process.env.SITE_URL ?? 'https://narra-lang.pages.dev').replace(/\/$/, '');
 
 export default defineConfig({
   define: {

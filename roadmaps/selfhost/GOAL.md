@@ -1,11 +1,15 @@
 ---
-milestones: [m3-core, m4-systems, m5-concurrency, m6-performance, m7-tooling, m8-selfhost, m9-adoption, m10-std, m11-closures, m12-spec-gaps, m13-distribution, p1-syntax, p2-std, p3-review, p4-packages, p5-distribution, p6-docs]
+milestones: [m3-core, m4-systems, m5-concurrency, m6-performance, m7-tooling, m8-selfhost, m9-adoption, m10-std, m11-closures, m12-spec-gaps, m13-distribution, p1-syntax, p2-std, p3-review, p4-packages, p5-distribution, p6-docs, v033, release-flow, layout, hardening]
 merge:
   mode: auto
   method: squash
   max_size: M
   exclude: [release, hotfix, contract, gate]
 branches:
+release:
+  publish: tag
+  paths: []
+  fence: merge
 ---
 
 # Bootstrap compiler to a self-hosted Narra

@@ -27,7 +27,10 @@ owns:
 shared: []
 reserves: []
 provides: []
-depends_on: [deep-input-limits]
+depends_on:
+  - on: deep-input-limits
+    kind: hard
+    why: "builds on the nesting limit E0048"
 ---
 
 # Walk long chains in a loop, so chains leave the nesting limit

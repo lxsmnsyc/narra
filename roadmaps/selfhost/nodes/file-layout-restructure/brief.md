@@ -3,11 +3,11 @@ id: file-layout-restructure
 title: "Nested, kebab-case file layout for the compiler and its tools"
 status: todo
 priority: should
-type: refactor
+type: story
 story: 
 early: false
-outline: true
-milestone:
+outline: false
+milestone: layout
 target:
 ship: pr
 land: auto
@@ -16,17 +16,21 @@ size: XL
 risk: medium
 spike: false
 hypothesis:
-verify: 
+verify: sh scripts/test.sh
 exclusive: []
 fulfilled_by:
 gate: false
 added: 2026-12-06
 spent:
-owns: []
+owns:
+  - roadmaps/selfhost/nodes/file-layout-restructure/**
 shared: []
 reserves: []
 provides: []
-depends_on: []
+depends_on:
+  - on: release-v033
+    kind: hard
+    why: "lands after v0.3.3 (maintainer, 2026-12-15)"
 ---
 
 # Nested, kebab-case file layout for the compiler and its tools
@@ -42,3 +46,12 @@ Rename and regroup them by feature, for example `tools/fmt/gaps.nra`, `tools/fmt
 - The move is behavior-preserving: the generated C differs only where module names appear (symbol prefixes). The bootstrap fixed point and `scripts/test.sh` must pass. `git log --follow` should still track each file, so a rename gets its own commit, separate from any content change.
 - Every compiler PR conflicts with this one in `seed/narrac.c` and in every touched import. Land it when no compiler PR is open, after v0.3.3. Split it into one PR per group (syntax, check, emit, std, tools, driver, runtime, tests, packages, scripts) and land them back to back.
 - New files written before this lands already follow the convention in the folders they add.
+
+## Story (2026-12-15)
+
+The maintainer chose to run the restructure before the hardening and open-work nodes, and added the import alias rule: `import * as regex from "std/regex"`, lowercase and named after the module, as in Node/TypeScript. Children: `layout-map` (the approved map), `layout-compiler-core`, `layout-compiler-tools`, `layout-tests-scripts`, `layout-packages`, `import-aliases-compiler`, `import-aliases-std-docs`. They land as commits on `feat/file-layout-restructure`; the story is one pull request to `main`. Start it when no compiler PR is open.
+
+## Acceptance
+
+- [ ] Every child done; `sh scripts/test.sh` and the fixed point pass on the story branch.
+- [ ] No flat run-together file names left in the mapped folders; no PascalCase namespace alias left.

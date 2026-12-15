@@ -1,7 +1,7 @@
 ---
 id: layout-packages
 title: "Move the files of the first-party packages"
-status: todo
+status: active
 priority: should
 type: feature
 story: file-layout-restructure

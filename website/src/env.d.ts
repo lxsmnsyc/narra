@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  /** The address of the site without a trailing slash, such as `https://narra.dev`. */
+  /** The address of the site without a trailing slash, such as `https://narra-lang.pages.dev`. */
   readonly SITE_URL: string;
 }
 

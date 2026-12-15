@@ -25,7 +25,13 @@ import { splitString } from "narrac/driver/textops"
 import { addSection, renderSection } from "narrac/tools/changesetlog"
 import { createTag, listChangedFiles, listTags } from "narrac/tools/changesetgit"
 import { Release, planReleases } from "narrac/tools/changesetrelease"
-import { Member, loadMembers, replaceVersion } from "narrac/tools/changesetmembers"
+import {
+  Member,
+  formatTag,
+  listMemberFolders,
+  loadMembers,
+  replaceVersion,
+} from "narrac/tools/changesetmembers"
 
 /// What a command did: the exit code and the lines it prints.
 export struct Outcome {
@@ -189,6 +195,10 @@ export function showStatus(root: string, since: string): Outcome uses io, alloc 
   for (const release of releases.value) {
     Arrays.push(mutable lines, describeRelease(release))
   }
+  const folders = listMemberFolders(root)
+  if (folders is Err(message)) {
+    return fail([message])
+  }
   const files = listChangedFiles(root, since)
   if (files is Err(message)) {
     Arrays.push(mutable lines, message)
@@ -196,7 +206,7 @@ export function showStatus(root: string, since: string): Outcome uses io, alloc 
   }
   let exitCode = 0
   for (const member of members.value) {
-    if (hasChanged(member, files.value) && !isNamed(member, changesets.value)) {
+    if (hasChanged(member, files.value, folders.value) && !isNamed(member, changesets.value)) {
       Arrays.push(mutable lines, `missing changeset: ${member.name} changed since ${since}`)
       exitCode = 1
     }
@@ -204,9 +214,21 @@ export function showStatus(root: string, since: string): Outcome uses io, alloc 
   return Outcome { exitCode, lines }
 }
 
-function hasChanged(member: Member, files: Array<string>): bool uses alloc {
+// A file belongs to the member whose folder is the longest prefix of its path, so a member inside
+// another member's folder (selfhost/tests in selfhost) keeps its own files.
+function findOwner(file: string, folders: Array<string>): string uses alloc {
+  let owner = ""
+  for (const folder of folders) {
+    if (Str.startsWith(file, `${folder}/`) && Str.length(folder) > Str.length(owner)) {
+      owner = folder
+    }
+  }
+  return owner
+}
+
+function hasChanged(member: Member, files: Array<string>, folders: Array<string>): bool uses alloc {
   for (const file of files) {
-    if (Str.startsWith(file, `${member.folder}/`) && file != `${member.folder}/CHANGELOG.md`) {
+    if (findOwner(file, folders) == member.folder && file != `${member.folder}/CHANGELOG.md`) {
       return true
     }
   }
@@ -376,7 +398,7 @@ function finishJournal(journalPath: string): Result<bool, string> uses io, alloc
   return Ok(true)
 }
 
-export function createTags(root: string): Outcome uses io, alloc {
+export function createTags(root: string, dryRun: bool): Outcome uses io, alloc {
   const members = loadMembers(root)
   if (members is Err(message)) {
     return fail([message])
@@ -387,9 +409,13 @@ export function createTags(root: string): Outcome uses io, alloc {
   }
   let lines: Array<string> = []
   for (const member of members.value) {
-    const tag = `${member.name}/v${member.version}`
+    const tag = formatTag(member)
     if (!Arrays.contains(existing.value, tag)) {
-      const created = createTag(root, tag)
+      if (dryRun) {
+        Arrays.push(mutable lines, `would create tag ${tag}`)
+        continue
+      }
+      const created = createTag(root, tag, `${member.name} ${member.version}`)
       if (created is Err(message)) {
         Arrays.push(mutable lines, message)
         return fail(lines)
@@ -422,7 +448,13 @@ function describeCommands(): Command uses alloc {
         ],
       },
       Command { name: "version", summary: "Apply the pending changesets." },
-      Command { name: "tag", summary: "Create the git tags that do not exist yet." },
+      Command {
+        name: "tag",
+        summary: "Create the git tags that do not exist yet.",
+        flags: [
+          Flag { name: "dry-run", help: "print the tags that would be created, create none" },
+        ],
+      },
     ],
   }
 }
@@ -452,7 +484,7 @@ function runParsed(parsed: Parsed): int uses io, alloc {
   if (command == "version") {
     return printOutcome(applyVersion("."))
   }
-  return printOutcome(createTags("."))
+  return printOutcome(createTags(".", Args.has(parsed, "dry-run")))
 }
 
 // The arguments are the whole command line: `narrac changeset <command> ...`.

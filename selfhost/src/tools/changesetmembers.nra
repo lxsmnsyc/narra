@@ -6,13 +6,23 @@ import * as Str from "std/string"
 import * as Workspace from "narrac/driver/workspace"
 import { LoadError, stripComment } from "narrac/driver/manifest"
 
-// A workspace member that has a version. `folder` is relative to the workspace root and
+// A workspace member that has a version. `tag` is the `tag` key of its manifest, empty for the
+// default. `folder` is relative to the workspace root and
 // `dependencies` lists the members it depends on through `{ workspace = true }`.
 export struct Member {
   name: string
   folder: string
   version: string
+  tag: string
   dependencies: Array<string>
+}
+
+// The release tag of a member: its `tag` key with `{version}` replaced, or `<name>/v<version>`.
+export function formatTag(member: Member): string uses alloc {
+  if (member.tag == "") {
+    return `${member.name}/v${member.version}`
+  }
+  return Str.replace(member.tag, "{version}", member.version)
 }
 
 function formatLoadError(error: LoadError): string uses alloc {
@@ -33,8 +43,7 @@ function findFolder(root: string, directory: string): string uses alloc {
   return Str.sliceFrom(directory, Str.length(root) + 1)
 }
 
-// A member with no `version` in its `[package]` table (such as the compiler itself) has nothing
-// to release and is left out.
+// A member with no `version` in its `[package]` table has nothing to release and is left out.
 export function loadMembers(root: string): Result<Array<Member>, string> uses io, alloc {
   const manifest = Workspace.readManifestAt(root)
   if (manifest is Err(error)) {
@@ -71,6 +80,7 @@ export function loadMembers(root: string): Result<Array<Member>, string> uses io
       name: memberManifest.value.name,
       folder: findFolder(workspace.value.root, listedMember.directory),
       version: memberManifest.value.version,
+      tag: memberManifest.value.tag,
       dependencies,
     })
   }
@@ -174,4 +184,23 @@ function isVersionLine(trimmed: string): bool uses alloc {
   }
   const rest = Str.trim(Str.sliceFrom(trimmed, 7))
   return Str.startsWith(rest, "=")
+}
+
+// The folders of every member of the workspace, with or without a version, relative to the root.
+export function listMemberFolders(root: string): Result<Array<string>, string> uses io, alloc {
+  const workspace = Workspace.findWorkspaceRoot(root)
+  if (workspace is None) {
+    return Err(`${root}/narra.toml has no [workspace] table`)
+  }
+  const listed = Workspace.listMembers(workspace.value)
+  if (listed is Err(errors)) {
+    return Err(formatLoadError(errors[0]))
+  }
+  let folders: Array<string> = []
+  for (const listedMember of listed.value) {
+    if (listedMember.directory != workspace.value.root) {
+      Arrays.push(mutable folders, findFolder(workspace.value.root, listedMember.directory))
+    }
+  }
+  return Ok(folders)
 }

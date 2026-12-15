@@ -132,7 +132,7 @@ Exit codes: 0 when every file is formatted (or was rewritten), 1 for a file that
 | `add MEMBER:LEVEL... -m SUMMARY` | write `.changeset/<three-words>.md` and print its path. `LEVEL` is `patch`, `minor` or `major`. `--message` is the same as `-m`, and it may be given once. |
 | `status [--since REF]` | list the pending releases. Exit 1 when a member changed since `REF` (default `main`) and no pending changeset names it, when a changeset file has a problem, or when git cannot compare with `REF`. |
 | `version` | apply every pending changeset: new `version` lines, new `CHANGELOG.md` sections, and the changeset files deleted. Nothing is written when a file has a problem. |
-| `tag` | create the git tag `<name>/v<version>` at the current commit for each member whose version has no tag yet. It never pushes. |
+| `tag [--dry-run]` | create the git tag `<name>/v<version>` at the current commit for each member whose version has no tag yet. A member with a `tag` key in `[package]` (such as `tag = "v{version}"`) uses it with `{version}` replaced. The tags are annotated. With `--dry-run` it prints `would create tag TAG` for each and creates none. It never pushes. |
 
 `narrac changeset --help` and `narrac changeset COMMAND --help` print the usage.
 

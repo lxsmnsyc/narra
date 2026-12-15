@@ -22,6 +22,8 @@ sh scripts/seed-update.sh             # regenerate seed/narrac.c after a compile
 
 Read the final line of `test.sh` (`PASS, N cases`), not a shard line. A shard with no case of the chosen suite prints `0 passed`. The runner's other flags (`--skip`, `--shard I/N`, `--list`, `--verbose`) are listed at the top of `selfhost/tests/src/main.nra`.
 
+Releases: a change to the compiler or a package adds a changeset (`out/narrac changeset add narrac:minor -m "..."`); see `docs/releasing.md`. Nobody tags by hand.
+
 Scripts outside `test.sh`: `scripts/cross-check.sh` (every target row, needs zig and docker/wasmtime/wine), `scripts/linux-check.sh` (tests in a Linux container), `scripts/release-build.sh`, `scripts/differential.sh` (compares the compiler at a git ref with the current one), `bench/run.sh`. The website (`website/`, pnpm and Vite) builds with `pnpm build`.
 
 ## How the pieces fit

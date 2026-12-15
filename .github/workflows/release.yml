@@ -1,28 +1,192 @@
 name: release
 
+# A push to main decides what to do (scripts/release-mode.sh):
+#   version: .changeset/ holds changesets, so `narrac changeset version` opens or updates the
+#            pull request "chore: version packages" (branch changeset-release/main).
+#   publish: a member's version has no git tag (the version pull request was merged), so the
+#            tags are pushed and, when the compiler has a new version, every archive is built,
+#            smoke-tested and published as a GitHub release.
+#   none:    nothing to do.
+# A tag pushed with GITHUB_TOKEN starts no workflow, and a push of more than three tags starts
+# no tag event at all, so the build, smoke and release jobs run in this same run.
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
   # A pull request that changes the release path builds and smoke-tests every archive under a
-  # test version. Only a tag publishes.
+  # test version. It publishes nothing.
   pull_request:
     paths:
       - .github/workflows/release.yml
       - scripts/release-build.sh
+      - scripts/release-mode.sh
       - install.sh
       - install.ps1
   # A manual run builds and smoke-tests every archive of a branch under a test version, as a pull
-  # request does, so a release can be tried before its tag. It publishes nothing.
+  # request does. It publishes nothing.
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+# Never cancel a run that may be publishing.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  select-mode:
+    name: select mode
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      build: ${{ steps.plan.outputs.build }}
+      version: ${{ steps.plan.outputs.version }}
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every tag is needed to tell which versions are new.
+          fetch-depth: 0
+          persist-credentials: false
+      # The one build of narrac in this run. The jobs that can write get this binary, so no
+      # build step runs next to a write token.
+      - name: Build narrac from the seed
+        run: sh selfhost/bootstrap.sh "$RUNNER_TEMP/narrac"
+      - name: Keep narrac for the later jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: narrac
+          path: ${{ runner.temp }}/narrac/narrac
+          if-no-files-found: error
+          retention-days: 1
+      - name: Select mode
+        id: mode
+        if: github.event_name == 'push'
+        run: sh scripts/release-mode.sh "$RUNNER_TEMP/narrac/narrac"
+      - name: Plan the build
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          COMPILER_VERSION: ${{ steps.mode.outputs.compiler-version }}
+        run: |
+          # A trial build (pull request, manual run) uses a test version. A push builds only
+          # for a new compiler version, and then that version is the release.
+          if [ "$EVENT" != push ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "version=0.0.0-test" >> "$GITHUB_OUTPUT"
+          elif [ -n "$COMPILER_VERSION" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "version=$COMPILER_VERSION" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "version=" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Opens or updates the "chore: version packages" pull request. Merging it approves the release.
+  version:
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'version'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: narrac
+          path: ${{ runner.temp }}/narrac
+      - name: Make narrac executable
+        run: chmod +x "$RUNNER_TEMP/narrac/narrac"
+      - name: Apply the changesets
+        run: |
+          "$RUNNER_TEMP/narrac/narrac" changeset version | tee "$RUNNER_TEMP/version-notes.txt"
+      - name: Push the branch and open or update the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: changeset-release/main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git add -A
+          git commit -m "chore: version packages"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          # Only this branch is ever force-pushed: it is rebuilt from main on every run.
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push --force origin "HEAD:refs/heads/$BRANCH"
+          {
+            echo "Merging this pull request releases these versions:"
+            echo
+            sed 's/^/- /' "$RUNNER_TEMP/version-notes.txt"
+          } > "$RUNNER_TEMP/body.md"
+          number=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "chore: version packages" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head "$BRANCH" --title "chore: version packages" --body-file "$RUNNER_TEMP/body.md"
+          fi
+
+  # Pushes the tags of every member whose version has none: packages as <name>/v<version>, the
+  # compiler as v<version>. Any number of tags works, because nothing waits for a tag event.
+  # It runs after the build and smoke jobs (when there are any), so a failed build leaves the
+  # version untagged and the next push to main tries again.
+  tag:
+    needs: [select-mode, build, smoke]
+    if: >-
+      always() && needs.select-mode.outputs.mode == 'publish'
+      && needs.build.result != 'failure' && needs.build.result != 'cancelled'
+      && needs.smoke.result != 'failure' && needs.smoke.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: narrac
+          path: ${{ runner.temp }}/narrac
+      - name: Make narrac executable
+        run: chmod +x "$RUNNER_TEMP/narrac/narrac"
+      - name: Create and push the tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          "$RUNNER_TEMP/narrac/narrac" changeset tag | tee "$RUNNER_TEMP/tags.txt"
+          refs=$(sed -n 's/^created tag \(.*\)$/refs\/tags\/\1/p' "$RUNNER_TEMP/tags.txt")
+          [ -n "$refs" ] || exit 0
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          # shellcheck disable=SC2086
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin $refs
+
   build:
     name: build (${{ matrix.row }})
+    needs: select-mode
+    if: needs.select-mode.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     strategy:
       fail-fast: true
       matrix:
@@ -39,7 +203,14 @@ jobs:
           - { os: ubuntu-24.04, row: Linux-Arm64-musl, cross: true }
           - { os: ubuntu-24.04, row: Windows-X86_64, cross: true }
     steps:
+      - name: Harden the runner (Audit all outbound calls)
+        if: runner.os == 'Linux'
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install zig
         if: matrix.cross || startsWith(matrix.row, 'Linux-')
         run: |
@@ -50,9 +221,9 @@ jobs:
         run: cc --version
       - name: Build, test and pack
         env:
-          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0-test' }}
+          VERSION: ${{ needs.select-mode.outputs.version }}
           ROW: ${{ matrix.row }}
-        run: sh scripts/release-build.sh --target "$ROW" "${TAG#v}"
+        run: sh scripts/release-build.sh --target "$ROW" "$VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: archive-${{ matrix.row }}
@@ -61,8 +232,10 @@ jobs:
 
   smoke:
     name: smoke (${{ matrix.row }})
-    needs: build
+    needs: [select-mode, build]
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     strategy:
       fail-fast: true
       matrix:
@@ -77,7 +250,14 @@ jobs:
           - { os: ubuntu-24.04-arm, row: Linux-Arm64-musl, platform: linux-arm64-musl, image: "alpine:3.20" }
           - { os: windows-latest, row: Windows-X86_64, platform: windows-x86_64 }
     steps:
+      - name: Harden the runner (Audit all outbound calls)
+        if: runner.os == 'Linux'
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: archive-${{ matrix.row }}
@@ -85,15 +265,15 @@ jobs:
       - name: Run the archive (host)
         if: runner.os == 'macOS'
         env:
-          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0-test' }}
+          VERSION: ${{ needs.select-mode.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
           NARRA_RUN_PREFIX: ${{ matrix.prefix }}
         run: |
-          NARRA_EXPECT_VERSION="${TAG#v}" sh scripts/release-build.sh --check-archive "dist/narra-${TAG#v}-$PLATFORM.tar.gz"
+          NARRA_EXPECT_VERSION="$VERSION" sh scripts/release-build.sh --check-archive "dist/narra-$VERSION-$PLATFORM.tar.gz"
       - name: Run the archive (container)
         if: runner.os == 'Linux'
         env:
-          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0-test' }}
+          VERSION: ${{ needs.select-mode.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
           IMAGE: ${{ matrix.image }}
         run: |
@@ -102,16 +282,16 @@ jobs:
             alpine*) setup='apk add -q gcc musl-dev' ;;
             *) setup='apt-get update -qq >/dev/null && apt-get install -y -qq gcc libc6-dev >/dev/null' ;;
           esac
-          docker run --rm -v "$PWD:/work" -w /work -e CC=gcc -e "NARRA_EXPECT_VERSION=${TAG#v}" "$IMAGE" \
-            sh -c "set -eu; $setup; sh scripts/release-build.sh --check-archive dist/narra-${TAG#v}-$PLATFORM.tar.gz"
+          docker run --rm -v "$PWD:/work" -w /work -e CC=gcc -e "NARRA_EXPECT_VERSION=$VERSION" "$IMAGE" \
+            sh -c "set -eu; $setup; sh scripts/release-build.sh --check-archive dist/narra-$VERSION-$PLATFORM.tar.gz"
       - name: Run the archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0-test' }}
+          VERSION: ${{ needs.select-mode.outputs.version }}
           CC: gcc
         run: |
-          $version = $env:TAG -replace '^v', ''
+          $version = $env:VERSION
           $name = "narra-$version-windows-x86_64"
           Expand-Archive -Path "dist/$name.zip" -DestinationPath unpack
           Set-Content -Path hello.nra -Value @('export function run(args: Array<string>): int {', '  print("hello, narra")', '  return 0', '}')
@@ -123,13 +303,20 @@ jobs:
 
   release:
     name: release
-    needs: [build, smoke]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [select-mode, build, smoke, tag]
+    if: github.event_name == 'push' && needs.select-mode.outputs.version != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - name: Harden the runner (Audit all outbound calls)
+        if: runner.os == 'Linux'
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
@@ -137,16 +324,15 @@ jobs:
           merge-multiple: true
       - name: Collect the assets
         env:
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.select-mode.outputs.version }}
         run: |
-          version=${TAG#v}
           # Every archive and its checksum file must be there.
           for platform in macos-arm64 macos-x86_64 linux-x86_64 linux-arm64 linux-x86_64-musl linux-arm64-musl windows-x86_64; do
             case "$platform" in
               windows-*) extension=zip ;;
               *) extension=tar.gz ;;
             esac
-            for file in "narra-$version-$platform.$extension" "narra-$version-$platform.$extension.sha256"; do
+            for file in "narra-$VERSION-$platform.$extension" "narra-$VERSION-$platform.$extension.sha256"; do
               if [ ! -f "dist/$file" ]; then
                 echo "missing asset: $file" >&2
                 exit 1
@@ -160,13 +346,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.select-mode.outputs.version }}
         run: |
-          # A tag with a suffix such as v1.0.0-rc1 is a prerelease. The one-liner in the
-          # docs fetches install.sh from releases/latest, which skips prereleases, so the
-          # first tag must have no suffix (v0.1.0).
-          case "$TAG" in
+          # The tag v<version> was pushed by the tag job of this run. A version with a suffix
+          # such as 1.0.0-rc1 is a prerelease. The one-liner in the docs fetches install.sh from
+          # releases/latest, which skips prereleases.
+          case "$VERSION" in
             *-*) prerelease=--prerelease ;;
             *) prerelease= ;;
           esac
-          gh release create "$TAG" dist/* --title "$TAG" --generate-notes $prerelease
+          # shellcheck disable=SC2086
+          gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" --generate-notes $prerelease

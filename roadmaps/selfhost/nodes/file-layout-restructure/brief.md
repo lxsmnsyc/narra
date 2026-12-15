@@ -55,3 +55,7 @@ The maintainer chose to run the restructure before the hardening and open-work n
 
 - [ ] Every child done; `sh scripts/test.sh` and the fixed point pass on the story branch.
 - [ ] No flat run-together file names left in the mapped folders. (Namespace aliases stay PascalCase: the alias rewrite was dropped on 2026-12-15.)
+
+## Before the story pull request
+
+The story changes files of the `narrac`, `http`, `websocket` and `yaml` members (private files only, no API change). Once `check.yml` from PR #185 is on main, the story PR fails `changeset status` unless it carries changesets. Add patch changesets that say the files moved with no change in behavior, or ask the maintainer whether a moved private file should count as a change.

@@ -1,7 +1,7 @@
 ---
 id: layout-packages
 title: "Move the files of the first-party packages"
-status: active
+status: done
 priority: should
 type: feature
 story: file-layout-restructure
@@ -44,5 +44,5 @@ Apply `contracts/file-layout.md` to `packages/{http,websocket,yaml}/src` and `ex
 
 ## Acceptance
 
-- [ ] `narrac run -sanitize packages/<name>` passes for each package; `sh scripts/test.sh` passes.
-- [ ] A changeset for each package whose public module paths changed; none otherwise.
+- [x] `narrac run -sanitize packages/<name>` passes for each package; `sh scripts/test.sh` passes.
+- [x] A changeset for each package whose public module paths changed; none otherwise.

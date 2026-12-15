@@ -1,7 +1,7 @@
 ---
 id: args-utf8-boundary
 title: "Program arguments are valid text at the boundary"
-status: todo
+status: done
 priority: should
 type: fix
 story: 
@@ -18,7 +18,7 @@ spike: false
 hypothesis:
 verify: 
 exclusive: []
-fulfilled_by:
+fulfilled_by: "PR #180: run args go through the Env.get repair"
 gate: false
 added: 2026-12-15
 spent:

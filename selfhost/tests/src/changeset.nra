@@ -38,6 +38,8 @@ const CASES = [
   "status",
   "status-moves",
   "compiler-member",
+  "tag-key",
+  "status-owner",
   "release-mode",
 ]
 
@@ -121,6 +123,10 @@ export function runCase(context: Context, testCase: TestCase): Result<bool, stri
     checkStatusMoves(context, scratch, mutable failures)
   } else if (name == "compiler-member") {
     checkCompilerMember(context, scratch, mutable failures)
+  } else if (name == "tag-key") {
+    checkTagKey(context, scratch, mutable failures)
+  } else if (name == "status-owner") {
+    checkStatusOwner(context, scratch, mutable failures)
   } else if (name == "release-mode") {
     checkReleaseMode(context, scratch, mutable failures)
   } else {
@@ -1055,6 +1061,14 @@ function checkTag(
   check(mutable failures, "core tag", Arrays.contains(tags, "core/v0.3.1"))
   check(mutable failures, "app tag", Arrays.contains(tags, "app/v1.2.0"))
   check(mutable failures, "docs tag", Arrays.contains(tags, "docs/v0.1.0"))
+  const kind = runGit(root, ["cat-file", "-t", "core/v0.3.1"])
+  checkText(mutable failures, "the tag is annotated", Str.trim(kind.output), "tag")
+  const message = runGit(root, ["tag", "-n1", "--list", "core/v0.3.1"])
+  check(
+    mutable failures,
+    "the tag message names member and version",
+    Str.contains(message.output, "core 0.3.1"),
+  )
   const second = runChangeset(context, root, ["tag"])
   checkCode(mutable failures, "second tag", second, 0)
   checkText(
@@ -1182,7 +1196,10 @@ function createCompilerRepository(
 ): string uses io, alloc {
   const root = Path.join(scratch.work, name)
   writeRoot(root, ["selfhost", "core"])
-  writeMember(root, "selfhost", "narrac", "0.3.3", [])
+  const _compiler = writeFile(
+    Path.join(root, "selfhost/narra.toml"),
+    "[package]\nname = \"narrac\"\nversion = \"0.3.3\"\ntag = \"v{version}\"\n",
+  )
   writePackage(root, "core", "0.1.0", [])
   expectGit(mutable failures, "init", root, ["init", "-b", "main"])
   expectGit(mutable failures, "add", root, ["add", "."])
@@ -1293,9 +1310,13 @@ function checkReleaseMode(
     "README is not a changeset",
     Arrays.contains(listLines(readme), "mode=none"),
   )
-  // A pending changeset wins, even with an untagged version
+  // An untagged version wins over a pending changeset
   writeChangeset(root, "one", "---\n\"core\": patch\n---\n\nFix.\n")
   expectGit(mutable failures, "untag", root, ["tag", "-d", "core/v0.1.0"])
+  const both = runReleaseMode(context, root)
+  check(mutable failures, "tag first", Arrays.contains(listLines(both), "mode=publish"))
+  // Everything tagged and a changeset pending: version
+  expectGit(mutable failures, "tag again", root, ["tag", "core/v0.1.0"])
   const version = runReleaseMode(context, root)
   check(mutable failures, "version mode", Arrays.contains(listLines(version), "mode=version"))
   // The output file gets the same lines
@@ -1314,5 +1335,72 @@ function checkReleaseMode(
     mutable failures,
     "the output file has the mode",
     Str.contains(readOrEmpty(Path.join(root, "github-output.txt")), "mode=version\n"),
+  )
+}
+
+function checkTagKey(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = Path.join(scratch.work, "tagkey")
+  writeRoot(root, ["plain", "custom"])
+  writePackage(root, "plain", "1.0.0", [])
+  const _custom = writeFile(
+    Path.join(root, "custom/narra.toml"),
+    "[package]\nname = \"custom\"\nversion = \"2.1.0\"\ntag = \"rel-{version}-final\"\n",
+  )
+  expectGit(mutable failures, "init", root, ["init", "-b", "main"])
+  expectGit(mutable failures, "add", root, ["add", "."])
+  expectGit(mutable failures, "commit", root, ["commit", "-m", "start"])
+  const dry = runChangeset(context, root, ["tag", "--dry-run"])
+  check(
+    mutable failures,
+    "the default tag",
+    Arrays.contains(listLines(dry), "would create tag plain/v1.0.0"),
+  )
+  check(
+    mutable failures,
+    "the custom tag",
+    Arrays.contains(listLines(dry), "would create tag rel-2.1.0-final"),
+  )
+  // A tag without {version} is a manifest error
+  const _bad = writeFile(
+    Path.join(root, "custom/narra.toml"),
+    "[package]\nname = \"custom\"\nversion = \"2.1.0\"\ntag = \"release\"\n",
+  )
+  const bad = runChangeset(context, root, ["tag", "--dry-run"])
+  checkCode(mutable failures, "a tag without {version}", bad, 1)
+  checkHas(mutable failures, "the code is named", bad, "E0426")
+}
+
+function checkStatusOwner(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = Path.join(scratch.work, "owner")
+  writeRoot(root, ["selfhost", "selfhost/tests", "core"])
+  writeMember(root, "selfhost", "narrac", "0.3.3", [])
+  const _tests = writeFile(
+    Path.join(root, "selfhost/tests/narra.toml"),
+    "[package]\nname = \"tests\"\n",
+  )
+  writePackage(root, "core", "0.1.0", [])
+  expectGit(mutable failures, "init", root, ["init", "-b", "main"])
+  expectGit(mutable failures, "add", root, ["add", "."])
+  expectGit(mutable failures, "commit", root, ["commit", "-m", "start"])
+  expectGit(mutable failures, "branch", root, ["checkout", "-b", "feature"])
+  // A file of the unversioned member inside selfhost is not a change of narrac
+  const _inner = writeFile(Path.join(root, "selfhost/tests/main.nra"), "// test\n")
+  const inner = runChangeset(context, root, ["status"])
+  checkCode(mutable failures, "a change under selfhost/tests", inner, 0)
+  const _outer = writeFile(Path.join(root, "selfhost/main.nra"), "// compiler\n")
+  const outer = runChangeset(context, root, ["status"])
+  checkCode(mutable failures, "a change under selfhost", outer, 1)
+  check(
+    mutable failures,
+    "narrac is named",
+    Arrays.contains(listLines(outer), "missing changeset: narrac changed since main"),
   )
 }

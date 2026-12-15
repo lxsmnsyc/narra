@@ -52,8 +52,17 @@ jobs:
           # Every tag is needed to tell which versions are new.
           fetch-depth: 0
           persist-credentials: false
+      # The one build of narrac in this run. The jobs that can write get this binary, so no
+      # build step runs next to a write token.
       - name: Build narrac from the seed
         run: sh selfhost/bootstrap.sh "$RUNNER_TEMP/narrac"
+      - name: Keep narrac for the later jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: narrac
+          path: ${{ runner.temp }}/narrac/narrac
+          if-no-files-found: error
+          retention-days: 1
       - name: Select mode
         id: mode
         if: github.event_name == 'push'
@@ -93,8 +102,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build narrac from the seed
-        run: sh selfhost/bootstrap.sh "$RUNNER_TEMP/narrac"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: narrac
+          path: ${{ runner.temp }}/narrac
+      - name: Make narrac executable
+        run: chmod +x "$RUNNER_TEMP/narrac/narrac"
       - name: Apply the changesets
         run: |
           "$RUNNER_TEMP/narrac/narrac" changeset version | tee "$RUNNER_TEMP/version-notes.txt"
@@ -127,9 +140,14 @@ jobs:
 
   # Pushes the tags of every member whose version has none: packages as <name>/v<version>, the
   # compiler as v<version>. Any number of tags works, because nothing waits for a tag event.
+  # It runs after the build and smoke jobs (when there are any), so a failed build leaves the
+  # version untagged and the next push to main tries again.
   tag:
-    needs: select-mode
-    if: needs.select-mode.outputs.mode == 'publish'
+    needs: [select-mode, build, smoke]
+    if: >-
+      always() && needs.select-mode.outputs.mode == 'publish'
+      && needs.build.result != 'failure' && needs.build.result != 'cancelled'
+      && needs.smoke.result != 'failure' && needs.smoke.result != 'cancelled'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -142,8 +160,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Build narrac from the seed
-        run: sh selfhost/bootstrap.sh "$RUNNER_TEMP/narrac"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: narrac
+          path: ${{ runner.temp }}/narrac
+      - name: Make narrac executable
+        run: chmod +x "$RUNNER_TEMP/narrac/narrac"
       - name: Create and push the tags
         env:
           GH_TOKEN: ${{ github.token }}
@@ -181,6 +203,11 @@ jobs:
           - { os: ubuntu-24.04, row: Linux-Arm64-musl, cross: true }
           - { os: ubuntu-24.04, row: Windows-X86_64, cross: true }
     steps:
+      - name: Harden the runner (Audit all outbound calls)
+        if: runner.os == 'Linux'
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -223,6 +250,11 @@ jobs:
           - { os: ubuntu-24.04-arm, row: Linux-Arm64-musl, platform: linux-arm64-musl, image: "alpine:3.20" }
           - { os: windows-latest, row: Windows-X86_64, platform: windows-x86_64 }
     steps:
+      - name: Harden the runner (Audit all outbound calls)
+        if: runner.os == 'Linux'
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -271,12 +303,17 @@ jobs:
 
   release:
     name: release
-    needs: [select-mode, tag, build, smoke]
+    needs: [select-mode, build, smoke, tag]
     if: github.event_name == 'push' && needs.select-mode.outputs.version != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - name: Harden the runner (Audit all outbound calls)
+        if: runner.os == 'Linux'
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

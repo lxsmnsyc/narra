@@ -1797,6 +1797,16 @@ Importing a constructor by name is not allowed. Import the enum; its constructor
 
 Fix: `import { Teacher }` becomes `import { SchoolPerson }`, and uses become `SchoolPerson.Teacher`.
 
+#### E0426
+
+```text
+tag %q has no {version} to put the version in
+```
+
+The `tag` key of `[package]` names the git tag of a release. The version goes where `{version}` stands, so the tag is different for each version.
+
+Fix: write the placeholder, as in `tag = "v{version}"`.
+
 #### E0430
 
 ```text

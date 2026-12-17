@@ -2594,7 +2594,7 @@ Fix: name the type: `Shape.fromValue<User>(value)`.
 %s does not implement Shape: %s
 ```
 
-Shape converts a type to and from a Value tree. The compiler provides it for bool, int, f64, char, string, Array\<T\>, Map\<string, V\>, Option\<T\> and tuples of two to four items whose contents implement it. A struct or enum needs an `implement Shape` block. A Map with keys other than string, a function and a sized integer have no Value form.
+Shape converts a type to and from a Value tree. The compiler provides it for bool, int, f64, char, string, Array\<T\>, Map\<string, V\>, Option\<T\> and tuples of two to four items whose contents implement it. A struct or enum needs an `implement Shape` block with toValue, fromValue and readJSON. A Map with keys other than string, a function and a sized integer have no Value form.
 
 Fix: use a Map\<string, V\>, or wrap the type in a struct that implements Shape.
 
@@ -2604,7 +2604,7 @@ Fix: use a Map\<string, V\>, or wrap the type in a struct that implements Shape.
 cannot derive Shape for %s: field %q has type %s, which does not implement Shape: %s
 ```
 
-`derives Shape` writes toValue and fromValue from the fields, so every field type must implement Shape itself.
+`derives Shape` writes toValue, fromValue and readJSON from the fields, so every field type must implement Shape itself.
 
 Fix: give the field a type that implements Shape, or write an `implement Shape` block for the type instead of deriving it.
 

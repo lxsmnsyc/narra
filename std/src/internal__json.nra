@@ -21,7 +21,7 @@ export enum Kind {
   Record
 }
 
-export struct JSONReader {
+export opaque struct JSONReader {
   text: string
   length: int
   position: int
@@ -51,6 +51,14 @@ export function kindName(kind: Kind): string {
     Kind.List => "List"
     Kind.Record => "Record"
   }
+}
+
+export function readPosition(reader: JSONReader): int {
+  return reader.position
+}
+
+export function readDepth(reader: JSONReader): int {
+  return reader.depth
 }
 
 export function rewind(mutable reader: JSONReader, position: int, depth: int) {
@@ -95,7 +103,6 @@ function skipSpace(mutable reader: JSONReader) {
   }
 }
 
-// matchesWord compares bytes, because a slice of the text could end inside a multibyte character.
 function matchesWord(reader: JSONReader, word: string): bool {
   const count = Str.length(word)
   if (reader.position + count > reader.length) {
@@ -124,9 +131,6 @@ function skipDigits(mutable reader: JSONReader): int {
   return count
 }
 
-// classifyNumber scans the number at the position, keeps what it found in the reader and leaves
-// the position where it was. An integer outside int becomes a Float, and -0 stays a Float because
-// an int has no negative zero.
 function classifyNumber(mutable reader: JSONReader): Result<Kind, string> uses alloc {
   if (reader.numberStart == reader.position) {
     if (reader.numberIsInt) {
@@ -212,7 +216,6 @@ function classifyNumber(mutable reader: JSONReader): Result<Kind, string> uses a
   return Ok(Kind.Float)
 }
 
-/// peekKind skips white space and says what kind of value comes next, without reading it.
 export function peekKind(mutable reader: JSONReader): Result<Kind, string> uses alloc {
   skipSpace(mutable reader)
   if (reader.position >= reader.length) {
@@ -240,11 +243,10 @@ export function peekKind(mutable reader: JSONReader): Result<Kind, string> uses 
   return fail(reader, reader.position, "expected a value")
 }
 
-function mismatch(expected: string, kind: Kind): string uses alloc {
+function describeMismatch(expected: string, kind: Kind): string uses alloc {
   return `expected ${expected}, found ${kindName(kind)}`
 }
 
-/// readNull reads a null and says so, or leaves the value in place and says false.
 export function readNull(mutable reader: JSONReader): Result<bool, string> uses alloc {
   const kind = peekKind(mutable reader)
   if (kind is Err(message)) {
@@ -270,7 +272,7 @@ export function readBool(mutable reader: JSONReader): Result<bool, string> uses 
     reader.position += 5
     return Ok(false)
   }
-  return Err(mismatch("bool", kind.value))
+  return Err(describeMismatch("bool", kind.value))
 }
 
 export function readInt(mutable reader: JSONReader): Result<int, string> uses alloc {
@@ -282,10 +284,9 @@ export function readInt(mutable reader: JSONReader): Result<int, string> uses al
     reader.position = reader.numberEnd
     return Ok(reader.numberInt)
   }
-  return Err(mismatch("int", kind.value))
+  return Err(describeMismatch("int", kind.value))
 }
 
-/// readFloat accepts an Int too.
 export function readFloat(mutable reader: JSONReader): Result<f64, string> uses alloc {
   const kind = peekKind(mutable reader)
   if (kind is Err(message)) {
@@ -299,7 +300,7 @@ export function readFloat(mutable reader: JSONReader): Result<f64, string> uses 
     reader.position = reader.numberEnd
     return Ok(Float.fromInt(reader.numberInt))
   }
-  return Err(mismatch("f64", kind.value))
+  return Err(describeMismatch("f64", kind.value))
 }
 
 export function readString(mutable reader: JSONReader): Result<string, string> uses alloc {
@@ -310,11 +311,9 @@ export function readString(mutable reader: JSONReader): Result<string, string> u
   if (kind.value is Kind.Text) {
     return scanString(mutable reader)
   }
-  return Err(mismatch("string", kind.value))
+  return Err(describeMismatch("string", kind.value))
 }
 
-// scanString reads a string whose opening quote is at the position. Without escapes it is one
-// slice of the text.
 function scanString(mutable reader: JSONReader): Result<string, string> uses alloc {
   reader.position += 1
   const start = reader.position
@@ -338,7 +337,7 @@ function scanString(mutable reader: JSONReader): Result<string, string> uses all
   }
 }
 
-function hexValue(byte: int): int {
+function readHexDigit(byte: int): int {
   if (byte >= 48 && byte <= 57) {
     return byte - 48
   }
@@ -358,7 +357,7 @@ function readHex4(mutable reader: JSONReader): Result<int, string> uses alloc {
     if (reader.position >= reader.length) {
       return fail(reader, reader.position, "")
     }
-    const digit = hexValue(Str.byteAt(reader.text, reader.position))
+    const digit = readHexDigit(Str.byteAt(reader.text, reader.position))
     if (digit < 0) {
       return fail(reader, reader.position, "invalid \\u escape")
     }
@@ -369,7 +368,6 @@ function readHex4(mutable reader: JSONReader): Result<int, string> uses alloc {
   return Ok(code)
 }
 
-// scanEscapedString continues a string at a backslash; start is where the plain bytes not yet copied begin.
 function scanEscapedString(
   mutable reader: JSONReader,
   start: int,
@@ -414,7 +412,7 @@ function scanEscapedString(
         Str.appendChar(mutable builder, character)
       }
     } else {
-      const simple = simpleEscape(escape)
+      const simple = findEscapeText(escape)
       if (simple == "") {
         return fail(reader, escapeAt, "invalid escape")
       }
@@ -424,8 +422,7 @@ function scanEscapedString(
   }
 }
 
-// The text for the escape letter after a backslash, or "".
-function simpleEscape(letter: int): string uses alloc {
+function findEscapeText(letter: int): string uses alloc {
   if (letter == 34) {
     return "\""
   }
@@ -436,10 +433,10 @@ function simpleEscape(letter: int): string uses alloc {
     return "/"
   }
   if (letter == 98) {
-    return controlText(8)
+    return makeControlText(8)
   }
   if (letter == 102) {
-    return controlText(12)
+    return makeControlText(12)
   }
   if (letter == 110) {
     return "\n"
@@ -453,14 +450,13 @@ function simpleEscape(letter: int): string uses alloc {
   return ""
 }
 
-function controlText(code: int): string uses alloc {
+function makeControlText(code: int): string uses alloc {
   if (Char.fromCode(code) is Some(character)) {
     return Str.fromChar(character)
   }
   return ""
 }
 
-// readCodePoint joins a surrogate pair; a lone surrogate is an error at escapeAt.
 function readCodePoint(
   mutable reader: JSONReader,
   unit: int,
@@ -513,7 +509,6 @@ function skipString(mutable reader: JSONReader): Result<bool, string> uses alloc
   }
 }
 
-// scanKey reads the key at the position, which holds a quote, into the key fields of the reader.
 function scanKey(mutable reader: JSONReader): Result<bool, string> uses alloc {
   reader.position += 1
   const start = reader.position
@@ -545,8 +540,7 @@ function scanKey(mutable reader: JSONReader): Result<bool, string> uses alloc {
   }
 }
 
-/// keyIs says whether the key that nextKey found is name. It compares bytes and allocates nothing.
-export function keyIs(reader: JSONReader, name: string): bool {
+export function isKey(reader: JSONReader, name: string): bool {
   if (reader.keyEscaped) {
     return reader.keyText == name
   }
@@ -564,21 +558,20 @@ export function keyIs(reader: JSONReader, name: string): bool {
   return true
 }
 
-export function keyString(reader: JSONReader): string uses alloc {
+export function copyKey(reader: JSONReader): string uses alloc {
   if (reader.keyEscaped) {
     return reader.keyText
   }
   return cutText(reader.text, reader.keyStart, reader.keyEnd)
 }
 
-/// beginRecord opens the record at the position. nextKey then walks its keys.
 export function beginRecord(mutable reader: JSONReader): Result<bool, string> uses alloc {
   const kind = peekKind(mutable reader)
   if (kind is Err(message)) {
     return Err(message)
   }
   if (!(kind.value is Kind.Record)) {
-    return Err(mismatch("Record", kind.value))
+    return Err(describeMismatch("Record", kind.value))
   }
   if (reader.depth + 1 > MAX_DEPTH) {
     return fail(reader, reader.position, "nesting is deeper than 512")
@@ -588,8 +581,6 @@ export function beginRecord(mutable reader: JSONReader): Result<bool, string> us
   return Ok(true)
 }
 
-/// nextKey moves to the next key of the open record and reads the `:` after it. It says false after
-/// the closing brace. The key is then read with keyIs or keyString.
 export function nextKey(mutable reader: JSONReader): Result<bool, string> uses alloc {
   // A record just opened has its brace right before the position.
   const first = reader.position > 0 && Str.byteAt(reader.text, reader.position - 1) == 123
@@ -631,14 +622,13 @@ export function nextKey(mutable reader: JSONReader): Result<bool, string> uses a
   return Ok(true)
 }
 
-/// beginList opens the list at the position. nextItem then walks its items.
 export function beginList(mutable reader: JSONReader): Result<bool, string> uses alloc {
   const kind = peekKind(mutable reader)
   if (kind is Err(message)) {
     return Err(message)
   }
   if (!(kind.value is Kind.List)) {
-    return Err(mismatch("List", kind.value))
+    return Err(describeMismatch("List", kind.value))
   }
   if (reader.depth + 1 > MAX_DEPTH) {
     return fail(reader, reader.position, "nesting is deeper than 512")
@@ -648,7 +638,6 @@ export function beginList(mutable reader: JSONReader): Result<bool, string> uses
   return Ok(true)
 }
 
-/// nextItem says whether another item follows in the open list, and false after the closing bracket.
 export function nextItem(mutable reader: JSONReader): Result<bool, string> uses alloc {
   const first = reader.position > 0 && Str.byteAt(reader.text, reader.position - 1) == 91
   skipSpace(mutable reader)
@@ -676,7 +665,6 @@ export function nextItem(mutable reader: JSONReader): Result<bool, string> uses 
   return Ok(true)
 }
 
-/// skipValue reads the next value and builds nothing, but checks all of its syntax.
 export function skipValue(mutable reader: JSONReader): Result<bool, string> uses alloc {
   const kind = peekKind(mutable reader)
   if (kind is Err(message)) {
@@ -734,7 +722,6 @@ export function skipValue(mutable reader: JSONReader): Result<bool, string> uses
   return Ok(true)
 }
 
-/// finish checks that only white space follows the value.
 export function finish(mutable reader: JSONReader): Result<bool, string> uses alloc {
   skipSpace(mutable reader)
   if (reader.position < reader.length) {

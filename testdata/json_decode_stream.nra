@@ -1,0 +1,206 @@
+// std/json: decode builds the type straight from the text. Every builtin Shape, nested
+// containers, enums with "type" first and later, unknown and escaped keys, errors at depth,
+// syntax errors ahead of shape errors and trailing text. Each case also runs parse followed by
+// fromValue and says DIFFERENT when the two disagree.
+import * as Json from "std/json"
+import * as Arrays from "std/array"
+import * as Str from "std/string"
+import { Shape, Value } from "std/shape"
+
+struct Point derives Shape {
+  x: int
+  y: int
+}
+
+struct Item derives Shape {
+  id: int
+  name: string
+  weight: int = 7
+  note: Option<string>
+  tags: Array<string> = []
+  point: Option<Point>
+}
+
+enum Figure derives Shape {
+  Circle(radius: f64)
+  Rect(width: int, height: int, label: Option<string>)
+  Empty
+}
+
+struct Scene derives Shape {
+  title: string
+  figures: Array<Figure>
+  grid: Array<Array<int>>
+  index: Map<string, Point>
+}
+
+struct Mixed derives Shape {
+  flag: bool
+  letter: char
+  ratio: f64
+  pair: #[int, string]
+  triple: #[int, bool, Option<int>]
+  quad: #[int, int, int, int]
+  maybe: Option<Option<int>>
+}
+
+distinct type Day = int derives Shape requires >= 0 && <= 6
+
+struct Week derives Shape {
+  days: Array<Day>
+}
+
+struct Empty derives Shape {}
+
+function describe<T: Shape>(result: Result<T, string>): string uses alloc {
+  if (result is Ok(value)) {
+    return `ok ${Json.encode(value)}`
+  }
+  if (result is Err(message)) {
+    return `error ${message}`
+  }
+  return ""
+}
+
+function viaTree<T: Shape>(text: string): Result<T, string> uses alloc {
+  const parsed = Json.parse(text)
+  if (parsed is Err(message)) {
+    return Err(message)
+  }
+  if (parsed is Ok(tree)) {
+    return Shape.fromValue<T>(tree)
+  }
+  return Err("")
+}
+
+function check<T: Shape>(label: string, text: string) uses io, alloc {
+  const direct = describe(Json.decode<T>(text))
+  const tree = describe(viaTree<T>(text))
+  print(`${label}: ${direct}`)
+  if (direct != tree) {
+    print(`  DIFFERENT: ${tree}`)
+  }
+}
+
+export function run(args: Array<string>): int uses io, alloc {
+  // Scalars and containers on their own.
+  check<bool>("bool", "true")
+  check<int>("int", " -12 ")
+  check<int>("int float", "1.5")
+  check<int>("int minus zero", "-0")
+  check<int>("int too big", "99999999999999999999")
+  check<int>("int edge", "9223372036854775807")
+  check<f64>("f64 int", "3")
+  check<f64>("f64 exp", "2.5e3")
+  check<char>("char", "\"x\"")
+  check<char>("char long", "\"xy\"")
+  check<string>("string escapes", "\"a\\n\\u00e9\\ud83d\\ude00\"")
+  check<Array<int>>("array", "[1, 2, 3]")
+  check<Array<int>>("array empty", "[ ]")
+  check<Array<Array<int>>>("array nested", "[[1], [], [2, 3]]")
+  check<Map<string, int>>("map", "{\"b\": 1, \"a\": 2, \"b\": 3}")
+  check<Option<int>>("option null", "null")
+  check<Option<int>>("option some", "4")
+  check<Option<Option<int>>>("option nested null", "null")
+  check<#[int, string]>("tuple2", "[1, \"a\"]")
+  check<#[int, string]>("tuple2 short", "[1]")
+  check<#[int, string]>("tuple2 long and bad", "[\"x\", 1, 2]")
+  check<#[int, int, int]>("tuple3", "[1, 2, 3]")
+  check<#[int, int, int, int]>("tuple4", "[1, 2, 3, 4]")
+  // Kind mismatches.
+  check<int>("int found text", "\"1\"")
+  check<bool>("bool found int", "1")
+  check<string>("string found null", "null")
+  check<Array<int>>("array found record", "{}")
+  check<Map<string, int>>("map found list", "[]")
+  check<Point>("point found list", "[]")
+  // Structs: defaults, optional fields, unknown keys, escaped keys, duplicate keys.
+  check<Item>(
+    "item full",
+    "{\"id\":1,\"name\":\"a\",\"weight\":2,\"note\":\"n\",\"tags\":[\"x\"],\"point\":{\"x\":1,\"y\":2}}",
+  )
+  check<Item>("item defaults", "{\"id\":1,\"name\":\"a\"}")
+  check<Item>("item null option", "{\"id\":1,\"name\":\"a\",\"note\":null,\"point\":null}")
+  check<Item>(
+    "item unknown keys",
+    "{\"extra\":{\"deep\":[1,{\"a\":null}]},\"id\":1,\"more\":\"s\",\"name\":\"a\"}",
+  )
+  check<Item>("item escaped keys", "{\"\\u0069d\":1,\"na\\u006de\":\"a\"}")
+  check<Item>("item duplicate key", "{\"id\":1,\"name\":\"a\",\"id\":2}")
+  check<Item>("item missing", "{\"id\":1}")
+  check<Item>("item bad type", "{\"id\":\"1\",\"name\":\"a\"}")
+  check<Item>("item bad nested", "{\"id\":1,\"name\":\"a\",\"point\":{\"x\":1,\"y\":true}}")
+  check<Item>("item bad array item", "{\"id\":1,\"name\":\"a\",\"tags\":[\"x\",2]}")
+  check<Empty>("empty struct", "{\"a\":[1,2,{\"b\":2}]}")
+  // Enums: "type" first streams, "type" later and other shapes read a Value first.
+  check<Figure>("figure first", "{\"type\":\"Circle\",\"radius\":1.5}")
+  check<Figure>("figure later", "{\"radius\":1.5,\"type\":\"Circle\"}")
+  check<Figure>("figure rect", "{\"type\":\"Rect\",\"width\":2,\"height\":3,\"label\":\"r\"}")
+  check<Figure>("figure rect option", "{\"type\":\"Rect\",\"height\":3,\"width\":2}")
+  check<Figure>("figure empty", "{\"type\":\"Empty\"}")
+  check<Figure>("figure empty extra", "{\"type\":\"Empty\",\"note\":[1]}")
+  check<Figure>("figure no type", "{\"radius\":1.5}")
+  check<Figure>("figure type not text", "{\"type\":3,\"radius\":1.5}")
+  check<Figure>("figure unknown", "{\"type\":\"Oval\"}")
+  check<Figure>("figure missing field", "{\"type\":\"Rect\",\"width\":2}")
+  check<Figure>("figure not record", "[1]")
+  // Nested decode and errors at depth.
+  const scene = "{\"title\":\"s\",\"figures\":[{\"type\":\"Circle\",\"radius\":1},{\"type\":\"Empty\"}],\"grid\":[[1,2],[3]],\"index\":{\"a\":{\"x\":1,\"y\":2}}}"
+  check<Scene>("scene", scene)
+  check<Scene>(
+    "scene bad figure",
+    "{\"title\":\"s\",\"figures\":[{\"type\":\"Circle\",\"radius\":1},{\"type\":\"Rect\",\"width\":\"w\",\"height\":1}],\"grid\":[],\"index\":{}}",
+  )
+  check<Scene>(
+    "scene bad grid",
+    "{\"title\":\"s\",\"figures\":[],\"grid\":[[1,2],[3,\"x\"]],\"index\":{}}",
+  )
+  check<Scene>(
+    "scene bad index",
+    "{\"title\":\"s\",\"figures\":[],\"grid\":[],\"index\":{\"a\":{\"x\":1}}}",
+  )
+  check<Mixed>(
+    "mixed",
+    "{\"flag\":true,\"letter\":\"q\",\"ratio\":2,\"pair\":[1,\"a\"],\"triple\":[1,false,null],\"quad\":[1,2,3,4],\"maybe\":null}",
+  )
+  check<Mixed>(
+    "mixed bad tuple",
+    "{\"flag\":true,\"letter\":\"q\",\"ratio\":2,\"pair\":[1,2],\"triple\":[1,false,null],\"quad\":[1,2,3,4]}",
+  )
+  check<Mixed>(
+    "mixed short tuple",
+    "{\"flag\":true,\"letter\":\"q\",\"ratio\":2,\"pair\":[1,\"a\"],\"triple\":[1,false],\"quad\":[1,2,3,4]}",
+  )
+  check<Week>("week", "{\"days\":[0,6]}")
+  check<Week>("week refined", "{\"days\":[0,7]}")
+  check<Value>("value", "{\"a\":[1,2.5,\"s\",null,true,{\"b\":{}}]}")
+  // Where reading in order differs from fromValue on a tree.
+  check<Point>("order", "{\"y\":\"x\"}")
+  check<Point>("duplicate bad then good", "{\"x\":\"bad\",\"x\":1,\"y\":2}")
+  check<Figure>("duplicate type", "{\"type\":\"Empty\",\"type\":\"Circle\",\"radius\":1}")
+  // Syntax errors win over shape errors, and trailing text is an error.
+  check<Point>("syntax after shape", "{\"x\":\"bad\",\"y\":2,}")
+  check<Point>("syntax in skipped value", "{\"z\":[1,,2],\"x\":1,\"y\":2}")
+  check<Point>("syntax missing field", "{\"x\":1")
+  check<Point>("trailing", "{\"x\":1,\"y\":2} x")
+  check<Point>("trailing after shape error", "{\"x\":1} x")
+  check<Point>("empty text", "")
+  check<Array<int>>("number syntax", "[1, 2e]")
+  check<Array<int>>("deep nesting", Str.join(nest(600), ""))
+  return 0
+}
+
+function nest(depth: int): Array<string> uses alloc {
+  let parts: Array<string> = []
+  let index = 0
+  while (index < depth) {
+    Arrays.push(mutable parts, "[")
+    index += 1
+  }
+  index = 0
+  while (index < depth) {
+    Arrays.push(mutable parts, "]")
+    index += 1
+  }
+  return parts
+}

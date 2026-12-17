@@ -34,7 +34,18 @@ A tree of structured data that `std/json` and `std/toml` read and write. `Int` a
 export trait Shape {
   function toValue(value: Self): Value from value uses alloc
   function fromValue(value: Value): Result<Self, string> from value uses alloc
+  function readJSON(mutable reader: JSONReader): Result<Self, string> uses alloc
 }
 ```
 
-Converts a type to and from a `Value`, which the encode and decode functions of `std/json` and `std/toml` use. A struct or enum gets it with `derives Shape`, and `fromValue` fails with a `<path>: <reason>` message.
+Converts a type to and from a `Value`, which the encode and decode functions of `std/json` and `std/toml` use. A struct or enum gets it with `derives Shape`, and `fromValue` fails with a `<path>: <reason>` message. `readJSON` builds the type straight from JSON text, which `Json.decode` uses; a hand-written implementation can read a `Value` with `Shape.readJSON<Value>` and pass it to `fromValue`.
+
+## Constants
+
+### JSONReader
+
+```narra fragment
+export type JSONReader = Reader
+```
+
+The reader that `readJSON` takes: it walks JSON text once and gives the next value of the type being built.

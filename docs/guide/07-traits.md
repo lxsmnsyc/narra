@@ -953,6 +953,18 @@ a record
 Song("Blue", 215)
 ```
 
-`Json.encode(value)` is `Json.stringify(Shape.toValue(value))`, and `Json.decode<T>(text)` is `Json.parse` followed by `Shape.fromValue<T>`. [Chapter 13](13-standard-library.md#configuration-files-stdtoml) uses the same `Shape` to read TOML files into structs.
+`Json.encode(value)` is `Json.stringify(Shape.toValue(value))`. `Json.decode<T>(text)` does not build a `Value` first: `Shape.readJSON<T>` reads the text once and makes the `T` as it goes, so decoding a large file needs memory for the text and the result only. A type you write `implement Shape` for needs `toValue`, `fromValue` and `readJSON`. The simple `readJSON` reads a `Value` and passes it to `fromValue`:
+
+```narra fragment
+function readJSON(mutable reader: JSONReader): Result<Point, string> uses alloc {
+  const value = Shape.readJSON<Value>(mutable reader)
+  if (value is Err(message)) {
+    return Err(message)
+  }
+  return Shape.fromValue<Point>(value.value)
+}
+```
+
+`JSONReader` comes from `std/shape`. [Chapter 13](13-standard-library.md#configuration-files-stdtoml) uses the same `Shape` to read TOML files into structs.
 
 Next: [8. Modules and packages](08-modules-and-packages.md).

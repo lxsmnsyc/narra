@@ -48,6 +48,6 @@ Effects: `alloc`.
 export function decode<T: Shape>(text: string): Result<T, string> uses alloc
 ```
 
-decode reads JSON text as a T: `Json.decode<User>(text)`. A parse error is passed through; a shape error reads `<path>: <reason>` (see std/shape).
+decode reads JSON text as a T: `Json.decode<User>(text)`. A syntax error is reported before a shape error, which reads `<path>: <reason>` (see std/shape). The text is read once and T is built as it goes, with no tree of values in between.
 
 Effects: `alloc`.

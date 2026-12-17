@@ -827,6 +827,18 @@ function expectIdent(mutable parser: Parser): Token {
   return advance(mutable parser)
 }
 
+function isContextualName(parser: Parser): bool {
+  return isAt(parser, SYMBOL_KEYWORD_FROM) || isAt(parser, SYMBOL_KEYWORD_ASYNC)
+}
+
+function expectBindingName(mutable parser: Parser): Token {
+  // `from` and `async` are keywords only where the grammar tests for them, so they can name a field or a parameter.
+  if (isContextualName(parser)) {
+    return advance(mutable parser)
+  }
+  return expectIdent(mutable parser)
+}
+
 function isWord(parser: Parser, word: string): bool {
   const token = parser.tokens[parser.index]
   return token.kind == TokenKind.TokIdent && token.text == word
@@ -2090,7 +2102,7 @@ function parseFuncHeader(mutable parser: Parser, exported: bool): FuncDecl {
     if (!isMutable) {
       escaping = acceptEscaping(mutable parser)
     }
-    const paramNameToken = expectIdent(mutable parser)
+    const paramNameToken = expectBindingName(mutable parser)
     const paramName = paramNameToken.text
     if (isAt(parser, SYMBOL_QUESTION)) {
       reportOptionalParameter(mutable parser, paramName, false)
@@ -2205,7 +2217,7 @@ function parseFieldList(mutable parser: Parser): Array<FieldDecl> {
   while (isOk(parser) && !isAt(parser, SYMBOL_RIGHT_BRACE)) {
     const pos = getPos(currentToken(parser))
     const fieldStart = parser.index
-    const name = expectIdent(mutable parser).text
+    const name = expectBindingName(mutable parser).text
     expect(mutable parser, SYMBOL_COLON)
     const fieldType = parseType(mutable parser)
     let defaultValue: Option<Expr> = None
@@ -2726,7 +2738,7 @@ function parseArrow(mutable parser: Parser): Expr {
     }
     const paramPos = getPos(currentToken(parser))
     const paramStart = parser.index
-    const paramName = expectIdent(mutable parser).text
+    const paramName = expectBindingName(mutable parser).text
     if (isAt(parser, SYMBOL_QUESTION)) {
       reportOptionalParameter(mutable parser, paramName, true)
       return createDummyExpr()
@@ -3961,8 +3973,8 @@ function isPrimitiveTypeName(text: string): bool {
 }
 
 function parseMemberName(mutable parser: Parser): Token {
-  // `from` and `of` are keywords, but `UserId.from(x)` and `Hash.of(x)` need them as member names.
-  if (isAt(parser, SYMBOL_KEYWORD_FROM) || isAt(parser, SYMBOL_KEYWORD_OF)) {
+  // `from`, `of` and `async` are keywords, but `UserId.from(x)`, `Hash.of(x)` and `message.async` need them as member names.
+  if (isContextualName(parser) || isAt(parser, SYMBOL_KEYWORD_OF)) {
     return advance(mutable parser)
   }
   return expectIdent(mutable parser)
@@ -4222,7 +4234,7 @@ function parseStructLit(
       continue
     }
     const fieldStart = parser.index
-    const name = expectIdent(mutable parser)
+    const name = expectBindingName(mutable parser)
     if (isOk(parser) && (isAt(parser, SYMBOL_COMMA) || isAt(parser, SYMBOL_RIGHT_BRACE))) {
       // `name` alone means `name: name`; the value is a name at the field's own position.
       const namePos = getPos(name)
@@ -4326,7 +4338,20 @@ function parsePrimaryBody(mutable parser: Parser): Expr {
     if (token.text == "if") {
       return parseIfExpr(mutable parser)
     }
+    if (token.text == "from") {
+      advance(mutable parser)
+      return Expr.Ident(newId(mutable parser), pos, token.text)
+    }
     if (token.text == "async") {
+      const following = peekToken(parser, 1)
+      let isName = following.kind == TokenKind.TokNewline || following.kind == TokenKind.TokEof
+      if (following.kind == TokenKind.TokPunct && following.text != "{") {
+        isName = following.text != "(" || !isArrowAfterAsync(mutable parser)
+      }
+      if (isName) {
+        advance(mutable parser)
+        return Expr.Ident(newId(mutable parser), pos, token.text)
+      }
       return parseAsyncExpr(mutable parser)
     }
     if (token.text == "yield") {
@@ -4382,6 +4407,13 @@ function parsePrimaryBody(mutable parser: Parser): Expr {
   }
   failAt(mutable parser, pos, "E0039", `expected an expression, found ${describeToken(token)}`)
   return createDummyExpr()
+}
+
+function isArrowAfterAsync(mutable parser: Parser): bool uses alloc {
+  advance(mutable parser)
+  const result = isArrowAhead(mutable parser)
+  parser.index--
+  return result
 }
 
 function parseAsyncExpr(mutable parser: Parser): Expr {
@@ -4826,7 +4858,7 @@ function parsePatternBody(mutable parser: Parser): Pattern {
     let fields: Array<FieldPattern> = []
     while (isOk(parser) && !isAt(parser, SYMBOL_RIGHT_BRACE)) {
       const fieldStart = parser.index
-      const name = expectIdent(mutable parser)
+      const name = expectBindingName(mutable parser)
       if (accept(mutable parser, SYMBOL_COLON)) {
         const subpattern = parsePattern(mutable parser)
         Arrays.push(mutable fields, FieldPattern {

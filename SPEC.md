@@ -40,6 +40,10 @@ test "rect area" {
 
 The syntax follows TypeScript where the meaning is the same. Where Narra means something different, it uses different syntax or reports a compile error. The table under "Differences from TypeScript" lists those cases. One difference has no diagnostic: assignment copies a value, so after `const b = a`, a change to `a` does not show in `b` (D81).
 
+### Contextual keywords
+
+`from` and `async` are keywords only where the grammar looks for them. Everywhere else they are ordinary names: a struct field (`from: string`), a field in a struct literal or pattern, a member after `.` (`message.from`), a function, arrow or extern parameter, and the use of that parameter in an expression. `async` starts an async block or arrow only when `{` or an arrow's `(...) =>` follows it. `derives Shape` uses the field name as written, so `from` is the JSON name `from`. A line break after `async` ends it as a name, so `async` at the end of a line never starts an async block or arrow. A line break after `from` in an import, an extern block or a result type (`: Array<int> from` then the parameter name) is skipped. The other keywords cannot be names.
+
 ### Statements and layout
 
 - Blocks use `{ }`.

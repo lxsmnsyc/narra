@@ -689,6 +689,38 @@ function checkCrossFlag(context: Context, source: string): Result<bool, string> 
       }
     }
   }
+  // A release build strips the debug sections at the link, except for Mach-O and with -sanitize.
+  const strippedWanted = [
+    #["Wasi-Wasm32", "-release", true],
+    #["Linux-X86_64-musl", "-release", true],
+    #["Windows-X86_64", "-release", true],
+    #["Linux-X86_64", "-release", true],
+    #["MacOS-Arm64", "-release", false],
+    #["Wasi-Wasm32", "", false],
+    #["Linux-X86_64", "-sanitize", false],
+  ]
+  for (const #[name, flag, stripped] of Arrays.values(strippedWanted)) {
+    if (outcome is Ok(_)) {
+      let arguments = ["build"]
+      if (flag != "") {
+        Arrays.push(mutable arguments, flag)
+      }
+      for (const argument of Arrays.values(["--target", name, "-o", output, source])) {
+        Arrays.push(mutable arguments, argument)
+      }
+      const result = Common.runNarracWith(context, "", environment, arguments)
+      const logged = Scratch.readFile(logPath)
+      if (result.code != 0) {
+        outcome = Err(`build ${flag} --target ${name} failed: ${Common.describeRun(result)}`)
+      } else if (logged is Err(message)) {
+        outcome = Err(message)
+      } else if (Str.endsWith(Str.trim(logged.value), " -s") != stripped) {
+        outcome = Err(
+          `build ${flag} --target ${name}: want -s last to be ${stripped ? "true" : "false"}, got "${Str.trim(logged.value)}"`,
+        )
+      }
+    }
+  }
   Scratch.removeScratch(scratch)
   return outcome
 }

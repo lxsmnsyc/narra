@@ -262,10 +262,11 @@ I could not run a Windows program on the machine that wrote this chapter, so the
 
 ## Debug and release builds
 
-`narrac build` and `narrac run` make a debug build, and `-release` makes a release build. They differ in three ways:
+`narrac build` and `narrac run` make a debug build, and `-release` makes a release build. They differ in four ways:
 
 - A debug build turns on checks. AddressSanitizer stops at the first bad memory access. A leak check runs at exit. A copy check finds a value shared by two names that should have been copied. A release build has none of them.
 - A release build is compiled with `-O2`, and the C compiler is clang or GCC.
+- A release build strips symbols and debug info from the executable. On macOS the executable has none either way, because the debug info stays in the object files. `-sanitize` keeps the symbols, so its reports name functions.
 - `Build.debug` is `true` in the debug build and `false` in the release build, so a branch on it changes what the program holds.
 
 The debug build is for working and for tests, and the release build is the one to ship. A correct program gives the same results in both. For the module above, built for WASI by hand, the sizes are:
@@ -278,7 +279,7 @@ ls -lh debug.wasm release.wasm | awk '{print $5, $9}'
 
 ```text
 1.5M debug.wasm
-954K release.wasm
+26K release.wasm
 ```
 
 Both builds fix how floats round. The C starts with `#pragma STDC FP_CONTRACT OFF`, so `a * b + c` rounds twice at every optimization level and gives the same digits on every system.

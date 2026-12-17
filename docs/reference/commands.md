@@ -32,7 +32,7 @@ Running `narrac` with no argument prints the usage on the standard error and exi
 
 | Flag | What it does |
 | --- | --- |
-| `-release` | build with optimizations |
+| `-release` | build with optimizations; the executable has no symbols or debug info, except on macOS and with `-sanitize` |
 | `-sanitize` | build with AddressSanitizer; not for `Windows-X86_64` (E1601) |
 | `-target NAME` | build for another system; the names are the first column of `narrac targets` |
 | `-bin NAME` | build one binary of the package |
@@ -49,7 +49,7 @@ Exit codes: 0 when every executable was built, 1 for errors in the program or a 
 
 | Flag | What it does |
 | --- | --- |
-| `-release` | build with optimizations |
+| `-release` | build with optimizations, without symbols and debug info (except on macOS and with `-sanitize`) |
 | `-sanitize` | build with AddressSanitizer |
 | `-bin NAME` | run this binary; without it, the package must have exactly one |
 | `-stdin FILE` | give the program `FILE` as its standard input; without it, the input is closed |
@@ -64,7 +64,7 @@ Exit codes: the program's own exit code, 1 when the build failed, 2 for a wrong 
 | --- | --- |
 | `-filter TEXT` | run the tests whose name contains `TEXT` |
 | `-time` | print how long each test took |
-| `-release` | build with optimizations |
+| `-release` | build with optimizations, without symbols and debug info (except on macOS and with `-sanitize`) |
 | `-sanitize` | build with AddressSanitizer |
 | `-stdin FILE` | give the tests `FILE` as their standard input |
 | `-dependents` | on a workspace member, also test the members that depend on it |

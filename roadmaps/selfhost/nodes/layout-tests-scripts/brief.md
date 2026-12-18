@@ -1,7 +1,7 @@
 ---
 id: layout-tests-scripts
 title: "Move the test runner and scripts"
-status: todo
+status: active
 priority: should
 type: feature
 story: file-layout-restructure

@@ -328,6 +328,7 @@ One row per tracked file. Check it with `python3 roadmaps/selfhost/nodes/layout-
 | `selfhost/src/runtime/runtimestdasyncloop.nra` | `selfhost/src/runtime/std/async-loop.nra` |  |
 | `selfhost/src/runtime/runtimestdbytes.nra` | `selfhost/src/runtime/std/bytes.nra` |  |
 | `selfhost/src/runtime/runtimestdclock.nra` | `selfhost/src/runtime/std/clock.nra` |  |
+| `selfhost/src/runtime/runtimestddigest.nra` | `selfhost/src/runtime/std/digest.nra` | added by #201 after approval |
 | `selfhost/src/runtime/runtimestdentropy.nra` | `selfhost/src/runtime/std/entropy.nra` |  |
 | `selfhost/src/runtime/runtimestdenv.nra` | `selfhost/src/runtime/std/env.nra` |  |
 | `selfhost/src/runtime/runtimestdfs.nra` | `selfhost/src/runtime/std/fs.nra` |  |

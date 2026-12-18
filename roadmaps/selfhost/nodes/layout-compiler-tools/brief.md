@@ -1,7 +1,7 @@
 ---
 id: layout-compiler-tools
 title: "Move tools and driver of the compiler"
-status: active
+status: done
 priority: should
 type: feature
 story: file-layout-restructure

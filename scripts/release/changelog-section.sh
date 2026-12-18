@@ -4,7 +4,7 @@
 #   sh scripts/release/changelog-section.sh --member <name> <version>
 # The section is the lines under the heading `## <version>`, up to the next `## ` heading, without
 # the heading and without blank lines around it. With --member, the changelog is the tracked
-# CHANGELOG.md whose first line is `# <name>`. Run it at the workspace root. It fails, and prints
+# CHANGELOG.md outside testdata/ whose first line is `# <name>`. Run it at the workspace root. It fails, and prints
 # why on stderr, when the changelog, the member or the version section is missing or empty.
 set -eu
 usage() {
@@ -17,7 +17,7 @@ if [ "${1:-}" = --member ]; then
   name=$2
   version=$3
   changelog=
-  for candidate in $(git ls-files '*CHANGELOG.md'); do
+  for candidate in $(git ls-files '*CHANGELOG.md' ':!:testdata/**'); do
     if [ "$(head -n 1 "$candidate")" = "# $name" ]; then
       changelog=$candidate
       break

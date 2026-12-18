@@ -183,6 +183,12 @@ jobs:
               sh scripts/release/changelog-section.sh --member "$name" "$new"
             done < "$RUNNER_TEMP/version-notes.txt"
           } > "$RUNNER_TEMP/body.md"
+          # A pull request body holds at most 65536 characters: cut at a line below that.
+          if [ "$(wc -c < "$RUNNER_TEMP/body.md")" -gt 60000 ]; then
+            LC_ALL=C awk '{ size += length($0) + 1; if (size > 60000) exit; print }' "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/body-cut.md"
+            printf '\n...\n\nThe notes are longer than a pull request body allows. Read the rest in the CHANGELOG.md files of this pull request.\n' >> "$RUNNER_TEMP/body-cut.md"
+            mv "$RUNNER_TEMP/body-cut.md" "$RUNNER_TEMP/body.md"
+          fi
           number=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             gh pr edit "$number" --title "chore: version packages" --body-file "$RUNNER_TEMP/body.md"
@@ -227,7 +233,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # Every release body is a CHANGELOG.md section, so check each one before any tag is
           # pushed: a missing section must not leave a tag without a release.
-          "$RUNNER_TEMP/narrac/narrac" changeset tag --dry-run | sed -n 's/^would create tag //p' > "$RUNNER_TEMP/planned.txt"
+          "$RUNNER_TEMP/narrac/narrac" changeset tag --dry-run > "$RUNNER_TEMP/dry-run.txt"
+          sed -n 's/^would create tag //p' "$RUNNER_TEMP/dry-run.txt" > "$RUNNER_TEMP/planned.txt"
           while read -r tag; do
             case "$tag" in
               */v*) name=${tag%%/v*} version=${tag##*/v} ;;
@@ -272,7 +279,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          for changelog in $(git ls-files '*CHANGELOG.md'); do
+          for changelog in $(git ls-files '*CHANGELOG.md' ':!:testdata/**'); do
             name=$(head -n 1 "$changelog" | sed -n 's/^# //p')
             version=$(sed -n 's/^## //p' "$changelog" | head -n 1)
             [ -n "$name" ] && [ -n "$version" ] || continue

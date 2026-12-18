@@ -1,7 +1,7 @@
 ---
 id: layout-stale-names
 title: "Old file and module names left in comments after the moves"
-status: active
+status: done
 priority: should
 type: feature
 story: file-layout-restructure

@@ -1,8 +1,8 @@
 ---
 id: seed-from-release
 title: "Bootstrap from a seed published with a release, not committed"
-status: todo
-priority: should
+status: active
+priority: must
 type: feature
 story:
 early: false

@@ -901,6 +901,7 @@ Decision: the repository has no Go compiler. `seed/narrac.c`, the C that the sel
 - **Alternative rejected.** Download a release binary to bootstrap: needs a network and a trusted host for every build. GitHub Releases come later, for distribution only.
 - **Cost.** The seed is a 6 MB generated file; a merge that changes `selfhost/` on two branches regenerates it instead of merging it.
 - **Cost.** C is the only backend, so the seed is the same on every platform (macOS arm64 and Linux x86_64 are checked).
+- **Amended by D128.** The seed is no longer committed: it is a release asset pinned by hash.
 
 ## D90. `Cell<T>`: a source module over a box, shared by every copy of the handle
 
@@ -2149,4 +2150,5 @@ Decision (maintainer, 2026-12-18): the C seed leaves the tree. Every compiler re
 
 - **Reason.** Every compiler pull request regenerated the 14 MB file, so parallel pull requests always conflicted on it, and history grew with each copy.
 - **Rejected:** keep committing the seed (the conflicts and the growth stay); download a release `narrac` binary to bootstrap (there is no binary for a host without a release row, and the build then trusts a binary where it can read C); Git LFS (needs an LFS client on every build host and still stores a version per change); a pin to a CI artifact (artifacts expire, and only a signed-in user can download them).
+- **Trust.** The pinned hash is the only trust anchor. Whoever changes the pin changes what every build compiles first, so a pin change is reviewed as code, and only a run on `main` publishes a seed. Pinned `seed-*` prereleases are never deleted.
 - **Cost.** A first build needs the network, or a seed file placed by hand. The first seed asset must be published before the tree drops its copy, so the change lands in two pull requests.

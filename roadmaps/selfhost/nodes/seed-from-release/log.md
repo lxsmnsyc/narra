@@ -2,7 +2,7 @@
 
 ## 2026-12-18 PR 1: publish the seed (branch feat/seed-release-asset)
 
-Done: `release.yml` builds `narrac-<version>.c` and `.sha256` in a `seed` job (read-only token) and the `release` job adds them to every compiler release. A manual run with `publish_seed` publishes a `seed-<YYYYMMDD>[-N]` prerelease with only those two assets (`seed-release` job); it builds no archive. `scripts/seed-update.sh` takes `--output <path>`. D128 records the decision. Nothing else changed: `bootstrap.sh`, `seed/` and local builds are as before.
+Done: `release.yml` builds `narrac-<version>.c` and `.sha256` in a `seed` job (read-only token) and the `release` job adds them to every compiler release. A manual run with `publish_seed` publishes a `seed-<YYYYMMDD>[-N]` prerelease with only those two assets (`seed-release` job); it builds no archive. `scripts/seed-update.sh` takes `--output <path>` and `--stage2 <file>` (reuse the stage 2 C that `select-mode` built, so the release workflow does not bootstrap twice; the `seed` job runs only for a compiler release or a seed prerelease). `publish_seed` runs only on `main`. D128 records the decision. Nothing else changed: `bootstrap.sh`, `seed/` and local builds are as before.
 
 Before PR 2, the maintainer publishes one seed: after PR 1 merges, run the release workflow by hand with `publish_seed` on main, then read the tag and the sha256 from the release.
 
@@ -54,6 +54,15 @@ Bootstrap from the pin, then write the stage 2 C with the fixed header via `--ou
 - A pin with a wrong hash, and a tampered cache file, fail before `cc` with the message above.
 - `sh scripts/test.sh`, `linux-check.sh`, `cross-check.sh`, `differential.sh` pass; the Windows workflow passes.
 - A compiler PR that moves the seed diffs only `seed/version`.
+
+### Gaps to settle in PR 2
+
+- **Windows.** The cache path under Git Bash is `$HOME/.cache/narra/seed` (the windows workflow runs in bash, so `$HOME` works); set `XDG_CACHE_HOME` to override. One shared `sha256` helper in `bootstrap.sh` (sha256sum, else shasum -a 256, else `certutil`), used by every script. Mark `seed/version` `text eol=lf` in `.gitattributes` (the file stays, with only that line), because a CRLF checkout would put a carriage return in the hash.
+- **Seed header.** The header written by `seed-update.sh` names `seed/narrac.c` and "Source: selfhost/". PR 2 changes it to say "seed asset narrac-<tag>.c" and the commit it came from, and keeps the move to `compiler/` in mind by naming no source folder. `seed-update.sh` owns it; the header is part of the hashed file.
+- **Base URL.** `NARRA_SEED_BASE_URL` (default `https://github.com/lxsmnsyc/narra/releases/download`) for forks and mirrors, like `NARRA_BASE_URL` in `install.sh`.
+- **differential.sh on old refs.** A ref before PR 2 bootstraps with its own `bootstrap.sh` and its own `seed/narrac.c`; a ref after it bootstraps with its own script and pin. The script runs the ref's `bootstrap.sh` in a checkout of the ref, never the current one.
+- **Retention.** A pinned `seed-*` prerelease is never deleted, because an old commit's pin must keep building. Prune only unpinned ones, by hand.
+- **Trust.** The pinned hash is the only trust anchor (D128). A pin change in a PR is reviewed as code. The `.sha256` asset is for people; `bootstrap.sh` checks the hash in the pin, never the one beside the download.
 
 ### Order
 

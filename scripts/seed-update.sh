@@ -3,31 +3,41 @@
 # It runs the bootstrap from the current seed. When the fixed point holds, the stage 2 C
 # becomes the new seed, under a fixed header.
 # On an unchanged tree the seed stays byte-identical.
-# Usage: sh scripts/seed-update.sh [--output path]
+# Usage: sh scripts/seed-update.sh [--output path] [--stage2 file]
 # With --output, the seed is written to that path instead of seed/narrac.c. The release workflow
 # uses it to publish the seed as a release asset.
+# With --stage2, the bootstrap is skipped and the given stage 2 C (out/stage2.c of a bootstrap
+# run of this commit) becomes the seed, so the release workflow does not bootstrap twice.
 # Exit codes: 0 seed written (or already current); 1 the bootstrap failed, the seed is untouched; 2 bad usage.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 target="$root/seed/narrac.c"
-case "$#" in
-  0) ;;
-  2)
-    if [ "$1" != "--output" ]; then
-      echo "usage: sh scripts/seed-update.sh [--output path]" >&2
+stage2=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output | --stage2)
+      if [ "$#" -lt 2 ]; then
+        echo "usage: sh scripts/seed-update.sh [--output path] [--stage2 file]" >&2
+        exit 2
+      fi
+      if [ "$1" = --output ]; then target=$2; else stage2=$2; fi
+      shift 2
+      ;;
+    *)
+      echo "usage: sh scripts/seed-update.sh [--output path] [--stage2 file]" >&2
       exit 2
-    fi
-    target=$2
-    ;;
-  *)
-    echo "usage: sh scripts/seed-update.sh [--output path]" >&2
-    exit 2
-    ;;
-esac
+      ;;
+  esac
+done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-sh "$root/selfhost/bootstrap.sh" "$work/out"
+if [ -n "$stage2" ]; then
+  mkdir "$work/out"
+  cp "$stage2" "$work/out/stage2.c"
+else
+  sh "$root/selfhost/bootstrap.sh" "$work/out"
+fi
 
 {
   cat <<HEADER

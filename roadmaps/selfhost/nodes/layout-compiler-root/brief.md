@@ -4,12 +4,12 @@ title: "Move selfhost/ to compiler/"
 status: todo
 priority: should
 type: feature
-story: file-layout-restructure
+story:
 early: false
 outline: false
 milestone: layout
 target:
-ship: auto
+ship: pr
 land: auto
 from: maintainer request, 2026-12-18
 size: M
@@ -40,9 +40,9 @@ shared:
 reserves: []
 provides: []
 depends_on:
-  - on: layout-stale-names
+  - on: file-layout-restructure
     kind: hard
-    why: "the last rename, after every move inside selfhost/ has landed"
+    why: "the last rename, after the nested-layout story has merged (maintainer, 2026-12-18: ship the story first, this as its own PR)"
   - on: seed-from-release
     kind: hard
     why: "with the seed out of the tree the rename regenerates no seed, and seed/ moves as a small pin"

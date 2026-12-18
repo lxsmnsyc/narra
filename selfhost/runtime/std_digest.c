@@ -42,7 +42,9 @@ static bool narra_digest_has_hardware(void) {
 #if defined(__ARM_FEATURE_SHA2)
   return true;
 #elif defined(__linux__)
-  return (getauxval(AT_HWCAP) & (1UL << 6)) != 0;
+  // HWCAP_SHA1 is bit 5 and HWCAP_SHA2 bit 6; the two kernels need both.
+  const unsigned long wanted = (1UL << 5) | (1UL << 6);
+  return (getauxval(AT_HWCAP) & wanted) == wanted;
 #else
   return false;
 #endif
@@ -216,10 +218,9 @@ static bool narra_digest_hardware(void) {
 #endif
 }
 
-// Runs `blocks` 64-byte blocks of data from `offset` into `state` (8 words), and gives false,
-// changing nothing, when there are no hardware instructions or the arguments do not fit.
 static bool narra_digest_compress_sha256(uint32_t* state, int64_t state_length, lstr* data, int64_t offset, int64_t blocks) {
 #if defined(NARRA_DIGEST_ARM) || defined(NARRA_DIGEST_X86)
+  // Gives false, changing nothing, without the instructions or when the arguments do not fit.
   if (!narra_digest_hardware() || state_length < 8 || offset < 0 || blocks < 0) return false;
   if (blocks > (data->len - offset) / 64) return false;
   narra_digest_sha256_blocks(state, (const uint8_t*)data->data + offset, blocks);
@@ -232,6 +233,7 @@ static bool narra_digest_compress_sha256(uint32_t* state, int64_t state_length, 
 
 static bool narra_digest_compress_sha1(uint32_t* state, int64_t state_length, lstr* data, int64_t offset, int64_t blocks) {
 #if defined(NARRA_DIGEST_ARM) || defined(NARRA_DIGEST_X86)
+  // Same contract as the SHA-256 function, for a state of 5 words.
   if (!narra_digest_hardware() || state_length < 5 || offset < 0 || blocks < 0) return false;
   if (blocks > (data->len - offset) / 64) return false;
   narra_digest_sha1_blocks(state, (const uint8_t*)data->data + offset, blocks);

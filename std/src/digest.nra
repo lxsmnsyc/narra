@@ -1,9 +1,11 @@
 // std/digest: SHA-256 and SHA-1 (FIPS 180-4), HMAC (RFC 2104) and PBKDF2-HMAC-SHA-256 (RFC 8018).
-// Written in Narra with 32-bit wrapping arithmetic. It is not a cryptography library: there are
-// no ciphers or signatures, and `equal` is the only constant-time operation.
+// Written in Narra with 32-bit wrapping arithmetic, and run on the CPU's SHA instructions when it
+// has them. It is not a cryptography library: there are no ciphers or signatures, and `equal` is
+// the only constant-time operation.
 
 import * as Arrays from "std/array"
 import * as Bytes from "std/bytes"
+import * as HardwareDigest from "std/internal/digest"
 import * as Ranges from "std/range"
 import * as U8 from "std/u8"
 import * as U32 from "std/u32"
@@ -139,16 +141,16 @@ export function update(mutable hasher: Hasher, data: bytes) uses alloc {
       position++
     }
     if (Arrays.length(hasher.pending) == BLOCK_SIZE) {
-      loadPendingBlock(mutable hasher)
-      compress(mutable hasher)
+      const block = Bytes.fromArray(hasher.pending)
+      compressBlocks(mutable hasher, block, 0, 1)
       Arrays.truncate(mutable hasher.pending, 0)
     }
   }
   // Hash whole blocks straight from the input.
-  while (position + BLOCK_SIZE <= total) {
-    loadInputBlock(mutable hasher, data, position)
-    compress(mutable hasher)
-    position += BLOCK_SIZE
+  const blocks = (total - position) / BLOCK_SIZE
+  if (blocks > 0) {
+    compressBlocks(mutable hasher, data, position, blocks)
+    position += blocks * BLOCK_SIZE
   }
   // Keep the tail for the next call.
   while (position < total) {
@@ -314,14 +316,21 @@ function loadInputBlock(mutable hasher: Hasher, data: bytes, offset: int) {
   }
 }
 
-function loadPendingBlock(mutable hasher: Hasher) {
-  for (const index of Ranges.upTo(16)) {
-    const start = 4 * index
-    hasher.schedule[index] =
-      (U32.from(hasher.pending[start]) << 24) |
-        (U32.from(hasher.pending[start + 1]) << 16) |
-        (U32.from(hasher.pending[start + 2]) << 8) |
-        U32.from(hasher.pending[start + 3])
+function compressBlocks(mutable hasher: Hasher, data: bytes, offset: int, blocks: int) {
+  if (compressWithHardware(mutable hasher, data, offset, blocks)) {
+    return
+  }
+  // Without the CPU's hash instructions each block runs through the portable code.
+  for (const index of Ranges.upTo(blocks)) {
+    loadInputBlock(mutable hasher, data, offset + BLOCK_SIZE * index)
+    compress(mutable hasher)
+  }
+}
+
+function compressWithHardware(mutable hasher: Hasher, data: bytes, offset: int, blocks: int): bool {
+  return match (hasher.algorithm) {
+    Algorithm.Sha256 => HardwareDigest.compressSHA256(mutable hasher.state, data, offset, blocks)
+    Algorithm.Sha1 => HardwareDigest.compressSHA1(mutable hasher.state, data, offset, blocks)
   }
 }
 

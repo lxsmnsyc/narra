@@ -1,0 +1,388 @@
+// The std-tests suite: programs in testdata/std-tests whose std/test
+// assertions fail. `narrac test` must exit with code 1, print the message of
+// <name>.want, and go on to the next test (`next test` in the output and
+// `1 passed, 1 failed` at the end). It runs with the sanitizers and the leak
+// check and in release mode. NARRA_TEST_TIMEOUT=2 gives the cases whose
+// closure never returns a short limit, so a Test.panics closure gets 1 second
+// and its own message comes first.
+import * as Arrays from "std/array"
+import * as Char from "std/char"
+import * as Int from "std/int"
+import * as Json from "std/json"
+import * as Options from "std/option"
+import * as Path from "std/path"
+import * as Str from "std/string"
+import * as Common from "testrunner/support/context"
+import { Context, TestCase } from "testrunner/support/context"
+import * as Files from "testrunner/support/files"
+
+export function collectCases(context: Context): Array<TestCase> uses io, alloc {
+  let cases: Array<TestCase> = []
+  const folder = Path.join(context.testdata, "std-tests")
+  for (const path of Arrays.values(Files.listPaths(folder, ".nra"))) {
+    for (const variant of Arrays.values(["debug", "release"])) {
+      Arrays.push(mutable cases, TestCase {
+        suite: "std-tests",
+        name: `${Path.basename(path)}/${variant}`,
+        path: path,
+        variant: variant,
+      })
+    }
+  }
+  const builds = Path.join(Path.join(folder, "builds"), "program.nra")
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "builds/program.nra",
+    path: builds,
+    variant: "builds",
+  })
+  // The model tests of std/tests/models: each runs under the sanitizers and must print "ok".
+  const models = Path.join(Path.join(context.repository, "std"), "tests")
+  for (const path of Arrays.values(Files.listPaths(Path.join(models, "models"), ".nra"))) {
+    Arrays.push(mutable cases, TestCase {
+      suite: "std-tests",
+      name: `models/${Path.basename(path)}`,
+      path: path,
+      variant: "model",
+    })
+  }
+  // The contract tests of std/test/property: std/tests/property*.nra.
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "property/property.nra",
+    path: Path.join(models, "property.nra"),
+    variant: "model",
+  })
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "property/property_replay.nra",
+    path: Path.join(models, "property_replay.nra"),
+    variant: "replay",
+  })
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "property/property_panics.nra",
+    path: Path.join(models, "property_panics.nra"),
+    variant: "propertypanics",
+  })
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "property/bad_environment",
+    path: Path.join(models, "property_replay.nra"),
+    variant: "badenvironment",
+  })
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "edge/edge.nra",
+    path: Path.join(models, "edge.nra"),
+    variant: "edgetests",
+  })
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "bench/basic.nra",
+    path: Path.join(Path.join(models, "bench"), "basic.nra"),
+    variant: "bench",
+  })
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "bench/statistics.nra",
+    path: Path.join(Path.join(models, "bench"), "statistics.nra"),
+    variant: "benchstatistics",
+  })
+  Arrays.push(mutable cases, TestCase {
+    suite: "std-tests",
+    name: "models/map.nra/planted",
+    path: Path.join(Path.join(models, "models"), "map.nra"),
+    variant: "planted",
+  })
+  return cases
+}
+
+export function runCase(context: Context, testCase: TestCase): Result<bool, string> uses io, alloc {
+  if (testCase.variant == "builds") {
+    return runBuilds(context, testCase.path)
+  }
+  if (testCase.variant == "model") {
+    return runModel(context, testCase.path)
+  }
+  if (testCase.variant == "replay") {
+    return runPropertyReplay(context, testCase.path)
+  }
+  if (testCase.variant == "propertypanics") {
+    return runPropertyPanics(context, testCase.path)
+  }
+  if (testCase.variant == "edgetests") {
+    return runEdgeTests(context, testCase.path)
+  }
+  if (testCase.variant == "benchstatistics") {
+    return runBenchStatistics(context, testCase.path)
+  }
+  if (testCase.variant == "bench") {
+    return runBench(context, testCase.path)
+  }
+  if (testCase.variant == "badenvironment") {
+    return runPropertyBadEnvironment(context, testCase.path)
+  }
+  if (testCase.variant == "planted") {
+    return runPlanted(context, testCase.path)
+  }
+  const want = Common.readExpected(Files.replaceSuffix(testCase.path, ".nra", ".want"))
+  if (want is Err(message)) {
+    return Err(message)
+  }
+  let flag = "-sanitize"
+  if (testCase.variant == "release") {
+    flag = "-release"
+  }
+  const result = Common.runNarracWith(
+    context,
+    "",
+    ["NARRA_TEST_TIMEOUT=2"],
+    ["test", flag, testCase.path],
+  )
+  const expected = Str.trim(want.value)
+  if (result.code != 1 || !Str.contains(result.output, expected)) {
+    return Err(`want exit code 1 and ${expected}, got ${Common.describeRun(result)}`)
+  }
+  if (
+    !Str.contains(result.output, "next test") || !Str.contains(result.output, "1 passed, 1 failed")
+  ) {
+    return Err(`the run did not go on after the failure: ${Common.describeRun(result)}`)
+  }
+  return Ok(true)
+}
+
+function runModel(context: Context, path: string): Result<bool, string> uses io, alloc {
+  // NARRA_MODEL_ROUNDS and NARRA_MODEL_SEED reach the model test through the environment.
+  const result = Common.runNarrac(context, ["run", "-sanitize", path])
+  if (result.code != 0 || !Str.contains(result.output, "model ok")) {
+    return Err(`the model test failed: ${Common.describeRun(result)}`)
+  }
+  return Ok(true)
+}
+
+function runPropertyReplay(context: Context, path: string): Result<bool, string> uses io, alloc {
+  // The first run fails and prints a replay line; a second run with that line's variables fails the same way.
+  const first = Common.runNarrac(context, ["run", "-sanitize", path])
+  const firstText = `${first.output}${first.errorOutput}`
+  const marker = "replay: NARRA_PROPERTY_SEED="
+  if (first.code == 0 || !Str.contains(firstText, ": [91]") || !Str.contains(firstText, marker)) {
+    return Err(
+      `the property did not fail with [91] and a replay line: ${Common.describeRun(first)}`,
+    )
+  }
+  const afterMarker = Str.sliceFrom(
+    firstText,
+    Options.withDefault(Str.indexOf(firstText, marker), 0) + Str.length(marker),
+  )
+  const seed = Options.withDefault(Str.split(afterMarker, " "), [""])[0]
+  const second = Common.runNarracWith(
+    context,
+    "",
+    [`NARRA_PROPERTY_SEED=${seed}`, "NARRA_PROPERTY_ROUNDS=1"],
+    ["run", "-sanitize", path],
+  )
+  const secondText = `${second.output}${second.errorOutput}`
+  if (
+    second.code == 0 ||
+      !Str.contains(secondText, "property failed after 1 rounds") ||
+      !Str.contains(secondText, ": [91]") ||
+      !Str.contains(secondText, `NARRA_PROPERTY_SEED=${seed} NARRA_PROPERTY_ROUNDS=1`)
+  ) {
+    return Err(`the replay did not reproduce the failure: ${Common.describeRun(second)}`)
+  }
+  return Ok(true)
+}
+
+function runPropertyPanics(context: Context, path: string): Result<bool, string> uses io, alloc {
+  // Every test of the file passes: each one expects a panic that names the call.
+  const result = Common.runNarrac(context, ["test", "-sanitize", path])
+  if (result.code != 0 || !Str.contains(result.output, "6 passed, 0 failed")) {
+    return Err(`the property panic tests failed: ${Common.describeRun(result)}`)
+  }
+  return Ok(true)
+}
+
+function runEdgeTests(context: Context, path: string): Result<bool, string> uses io, alloc {
+  // Every test of the file passes: each one pins a documented result at an extreme input.
+  const result = Common.runNarrac(context, ["test", "-sanitize", path])
+  if (result.code != 0 || !Str.contains(result.output, "15 passed, 0 failed")) {
+    return Err(`the edge tests failed: ${Common.describeRun(result)}`)
+  }
+  return Ok(true)
+}
+
+function maskNumbers(text: string): string uses alloc {
+  // Times, spreads and run counts change from run to run; the shape of each line does not.
+  let builder = Str.builder()
+  let inNumber = false
+  for (const character of Str.chars(text)) {
+    if (Char.isDigit(character) || (inNumber && character == '.')) {
+      if (!inNumber) {
+        Str.append(mutable builder, "N")
+      }
+      inNumber = true
+    } else {
+      inNumber = false
+      Str.appendChar(mutable builder, character)
+    }
+  }
+  return Str.build(builder)
+}
+
+function runBench(context: Context, path: string): Result<bool, string> uses io, alloc {
+  const sanitized = Common.runNarrac(context, ["run", "-sanitize", path, "--budget", "5"])
+  if (sanitized.code != 0 || !Str.contains(sanitized.output, "3 benched, 0 failed")) {
+    return Err(`the sanitized bench run failed: ${Common.describeRun(sanitized)}`)
+  }
+  const text = Common.runNarrac(context, ["run", "-release", path, "--budget", "5"])
+  const wantLines = [
+    "no arrays   N ns/run  +/- N%  N allocs/run  N B/run  N runs",
+    "one array   N ns/run  +/- N%  N allocs/run  N B/run  N runs",
+    "two arrays   N ns/run  +/- N%  N allocs/run  N B/run  N runs",
+    "N benched, N failed",
+  ]
+  if (text.code != 0 || maskNumbers(text.output) != `${Str.join(wantLines, "\n")}\n`) {
+    return Err(`the text output differs: ${Common.describeRun(text)}`)
+  }
+  // The allocations of one run are exact: an array of three numbers is a header and a block.
+  const counts = [" 0 allocs/run  0 B/run", " 2 allocs/run  56 B/run", " 4 allocs/run  112 B/run"]
+  for (const count of Arrays.values(counts)) {
+    if (!Str.contains(text.output, count)) {
+      return Err(`the output has no "${count}": ${Common.describeRun(text)}`)
+    }
+  }
+  const filtered = Common.runNarrac(context, [
+    "run",
+    "-release",
+    path,
+    "--budget",
+    "5",
+    "--filter",
+    "two",
+  ])
+  if (
+    filtered.code != 0 ||
+      !Str.contains(filtered.output, "two arrays") ||
+      Str.contains(filtered.output, "one array") ||
+      !Str.contains(filtered.output, "1 benched, 0 failed")
+  ) {
+    return Err(`--filter did not select one case: ${Common.describeRun(filtered)}`)
+  }
+  const json = Common.runNarrac(context, ["run", "-release", path, "--", "--budget", "5", "--json"])
+  if (json.code != 0 || Json.parse(json.output) is Err(_)) {
+    return Err(`--json did not print one JSON value: ${Common.describeRun(json)}`)
+  }
+  const keys = [
+    "{\"version\":1,\"budgetMS\":5,\"benches\":[{\"name\":\"no arrays\",\"status\":\"ok\",\"runs\":",
+    "\"nsPerRun\":{\"median\":",
+    "\"standardDeviation\":",
+    "\"allocationsPerRun\":2,\"bytesPerRun\":56}",
+  ]
+  for (const key of Arrays.values(keys)) {
+    if (!Str.contains(json.output, key)) {
+      return Err(`the JSON has no ${key}: ${Common.describeRun(json)}`)
+    }
+  }
+  return runBenchFailures(context, path)
+}
+
+function runBenchStatistics(context: Context, path: string): Result<bool, string> uses io, alloc {
+  const result = Common.runNarrac(context, ["test", "-sanitize", path])
+  if (result.code != 0 || !Str.contains(result.output, "6 passed, 0 failed")) {
+    return Err(`the bench statistics tests failed: ${Common.describeRun(result)}`)
+  }
+  return Ok(true)
+}
+
+function runBenchFailures(context: Context, path: string): Result<bool, string> uses io, alloc {
+  const duplicate = Files.replaceSuffix(path, "basic.nra", "duplicate-name.nra")
+  const failed = Common.runNarrac(context, ["run", "-release", duplicate, "--budget", "5"])
+  if (
+    failed.code != 1 ||
+      !Str.contains(failed.output, "same   FAILED: a case with this name already ran") ||
+      !Str.contains(failed.output, "2 benched, 1 failed")
+  ) {
+    return Err(`a repeated case name did not fail: ${Common.describeRun(failed)}`)
+  }
+  const control = Files.replaceSuffix(path, "basic.nra", "control-name.nra")
+  const escaped = Common.runNarrac(context, ["run", "-release", control, "--budget", "5", "--json"])
+  const wantName = "\"name\":\"quote \\\" slash \\\\ tab \\u0009 newline \\u000a bell \\u0007 escape \\u001b\""
+  if (
+    escaped.code != 0 ||
+      !Str.contains(escaped.output, wantName) ||
+      Json.parse(escaped.output) is Err(_)
+  ) {
+    return Err(`a case name was not escaped as JSON text: ${Common.describeRun(escaped)}`)
+  }
+  const wants = [
+    #[["--filter", "nothing", "--budget", "5"], 1, "no benches match \"nothing\""],
+    #[["--budget", "0"], 2, "--budget needs a positive number of milliseconds"],
+    #[["--budget", "abc"], 2, "--budget needs a positive number of milliseconds"],
+    #[["--speed"], 2, "unknown flag"],
+  ]
+  for (const want of Arrays.values(wants)) {
+    const #[flags, code, message] = want
+    let arguments = ["run", "-release", path]
+    for (const flag of Arrays.values(flags)) {
+      Arrays.push(mutable arguments, flag)
+    }
+    const result = Common.runNarrac(context, arguments)
+    const text = `${result.output}${result.errorOutput}`
+    if (result.code != code || !Str.contains(text, message)) {
+      const wanted = `${Str.join(flags, " ")} did not exit ${Int.toString(code)} with ${message}`
+      return Err(`${wanted}: ${Common.describeRun(result)}`)
+    }
+  }
+  return Ok(true)
+}
+
+function runPropertyBadEnvironment(
+  context: Context,
+  path: string,
+): Result<bool, string> uses io, alloc {
+  // A seed or a round count that is not a positive integer is a panic that names the variable.
+  const wants = [
+    ["NARRA_PROPERTY_SEED=abc", "NARRA_PROPERTY_SEED must be a positive integer, got \"abc\""],
+    ["NARRA_PROPERTY_SEED=0", "NARRA_PROPERTY_SEED must be a positive integer, got \"0\""],
+    ["NARRA_PROPERTY_ROUNDS=-3", "NARRA_PROPERTY_ROUNDS must be a positive integer, got \"-3\""],
+    ["NARRA_PROPERTY_ROUNDS=x1", "NARRA_PROPERTY_ROUNDS must be a positive integer, got \"x1\""],
+  ]
+  for (const want of Arrays.values(wants)) {
+    const result = Common.runNarracWith(context, "", [want[0]], ["run", "-sanitize", path])
+    const text = `${result.output}${result.errorOutput}`
+    if (result.code == 0 || !Str.contains(text, want[1])) {
+      return Err(`${want[0]} did not panic with ${want[1]}: ${Common.describeRun(result)}`)
+    }
+  }
+  return Ok(true)
+}
+
+function runPlanted(context: Context, path: string): Result<bool, string> uses io, alloc {
+  // A removal that drops one entry too many must fail and name its seed and the plant flag.
+  const result = Common.runNarracWith(
+    context,
+    "",
+    ["NARRA_MODEL_PLANT=1"],
+    ["run", "-sanitize", path],
+  )
+  if (
+    result.code == 0 ||
+      !Str.contains(result.output, "model mismatch, seed ") ||
+      !Str.contains(result.output, "replay: NARRA_MODEL_PLANT=1 ") ||
+      !Str.contains(result.output, "remove(")
+  ) {
+    return Err(`the planted bug was not caught: ${Common.describeRun(result)}`)
+  }
+  return Ok(true)
+}
+
+function runBuilds(context: Context, path: string): Result<bool, string> uses io, alloc {
+  const want = Common.readExpected(Files.replaceSuffix(path, ".nra", ".out"))
+  if (want is Err(message)) {
+    return Err(message)
+  }
+  // Test blocks are not part of the program build.
+  const result = Common.runNarrac(context, ["run", "-sanitize", path])
+  return Common.expectRun(result, 0, want.value)
+}

@@ -1,0 +1,244 @@
+// The fmt-comments suite: every sample of testdata gets a comment in each token gap, one
+// gap at a time, and the result must pass the fmt-stable checks (a fixed point, the tokens,
+// the comment texts and order, the tree). The node a comment is attached to is not
+// compared, because a comment moved to a line of its own attaches to another node. The
+// gaps are the starts of the tokens; the comments are `/* c */` and `// c` plus a line end.
+// A comment that changes the tree (a line comment that ends a statement, a block comment
+// that splits a token) is skipped. `narrac fmt-gaps <file>` does the work of one sample in
+// one process (selfhost/src/tools/fmtgaps.nra), the gap after the last token included
+// (with and without the final line end); this suite starts it once per sample and reads
+// its report. NARRA_FMT_COMMENTS_STRIDE sets how many of the samples outside
+// testdata/fmt are tried (one in STRIDE, default 8; 1: every sample). The `known-failures` case
+// checks every entry of KNOWN_FAILURES directly. A sample over 20000 bytes is left out of the sweep,
+// which takes time with the square of the size.
+import { splitString } from "testrunner/support/text-helpers"
+import * as Arrays from "std/array"
+import * as Env from "std/env"
+import * as Fs from "std/fs"
+import * as Int from "std/int"
+import * as Path from "std/path"
+import * as Random from "std/random"
+import * as Ranges from "std/range"
+import * as Str from "std/string"
+import * as Common from "testrunner/support/context"
+import { Context, TestCase } from "testrunner/support/context"
+import * as Files from "testrunner/support/files"
+
+const STRIDE_VARIABLE = "NARRA_FMT_COMMENTS_STRIDE"
+const DEFAULT_STRIDE = 8
+const MAX_SAMPLE_BYTES = 20000
+const DEFAULT_SEED = 20261203
+
+struct KnownFailure {
+  key: string
+  kind: string
+  group: string
+}
+
+// Gaps where fmt is known to fail. The key is `sample line:column style`, the
+// kind is the first line of the failure message, the group names the root cause.
+const KNOWN_FAILURES: Array<KnownFailure> = []
+
+export function collectCases(context: Context): Array<TestCase> uses io, alloc {
+  let cases: Array<TestCase> = []
+  for (const path of Arrays.values(Files.listPaths(`${context.testdata}/fmt`, ".nra"))) {
+    Arrays.push(mutable cases, makeCase(context, path, "file"))
+  }
+  for (const path of Arrays.values(Files.findSources(context.testdata))) {
+    const relative = Files.relativePath(context.repository, path)
+    if (!Str.contains(path, "/fmt/") && isSampled(relative) && !isLarge(path)) {
+      Arrays.push(mutable cases, makeCase(context, path, "file"))
+    }
+  }
+  Arrays.push(mutable cases, TestCase {
+    suite: "fmt-comments",
+    name: "known-failures",
+    path: context.testdata,
+    variant: "known",
+  })
+  return cases
+}
+
+// The sweep formats the file once for each token gap, so its time grows with the square of the size.
+function isLarge(path: string): bool uses io, alloc {
+  if (Fs.readText(path) is Ok(text)) {
+    return Str.length(text) > MAX_SAMPLE_BYTES
+  }
+  return false
+}
+
+function makeCase(context: Context, path: string, variant: string): TestCase uses alloc {
+  return TestCase {
+    suite: "fmt-comments",
+    name: Files.relativePath(context.repository, path),
+    path: path,
+    variant: variant,
+  }
+}
+
+function readStride(): int uses io, alloc {
+  const value = Env.get(STRIDE_VARIABLE)
+  if (value is Some(text)) {
+    const parsed = Int.parse(Str.trim(text), 10)
+    if (parsed is Ok(number)) {
+      if (number >= 1) {
+        return number
+      }
+    }
+  }
+  return DEFAULT_STRIDE
+}
+
+function isSampled(relative: string): bool uses io, alloc {
+  const stride = readStride()
+  if (stride == 1) {
+    return true
+  }
+  let random = Random.seeded(DEFAULT_SEED + hashText(relative))
+  if (Random.nextInt(mutable random, 0, stride) is Some(pick)) {
+    return pick == 0
+  }
+  return false
+}
+
+function hashText(text: string): int {
+  let hash = 0
+  for (const index of Ranges.between(0, Str.length(text))) {
+    hash = (hash * 31 + Str.byteAt(text, index)) % 1000003
+  }
+  return hash
+}
+
+export function runCase(context: Context, testCase: TestCase): Result<bool, string> uses io, alloc {
+  if (testCase.variant == "known") {
+    return checkKnownFailures(context)
+  }
+  return checkSample(context, testCase.path)
+}
+
+function isKnownFailure(key: string): bool {
+  for (const known of Arrays.values(KNOWN_FAILURES)) {
+    if (known.key == key) {
+      return true
+    }
+  }
+  return false
+}
+
+// A failing variant: the report block that starts at its header line.
+struct Failure {
+  key: string
+  kind: string
+  block: string
+}
+
+struct GapReport {
+  failures: Array<Failure>
+  summary: string
+}
+
+function runGaps(
+  context: Context,
+  relative: string,
+  path: string,
+): Result<GapReport, string> uses io, alloc {
+  const ran = Common.runNarrac(context, ["fmt-gaps", path])
+  if (ran.code != 0) {
+    return Err(`fmt-gaps ${relative}: exit code ${Int.toString(ran.code)}\n${ran.output}`)
+  }
+  let failures: Array<Failure> = []
+  let summary = ""
+  for (const line of Arrays.values(splitString(ran.output, "\n"))) {
+    if (line == "") {
+      continue
+    }
+    if (Str.startsWith(line, "gaps ")) {
+      summary = line
+    } else if (Str.startsWith(line, "  ")) {
+      if (Arrays.length(failures) > 0) {
+        const last = Arrays.length(failures) - 1
+        failures[last].block = `${failures[last].block}\n${line}`
+      }
+    } else {
+      const fields = splitString(line, " ")
+      let kindWords: Array<string> = []
+      for (const index of Ranges.between(2, Arrays.length(fields))) {
+        Arrays.push(mutable kindWords, fields[index])
+      }
+      const kind = Str.join(kindWords, " ")
+      Arrays.push(mutable failures, Failure {
+        key: `${relative} ${fields[0]} ${fields[1]}`,
+        kind: kind,
+        block: `${relative} ${line}`,
+      })
+    }
+  }
+  if (summary == "") {
+    return Err(`fmt-gaps ${relative}: no summary line\n${ran.output}`)
+  }
+  return Ok(GapReport { failures: failures, summary: summary })
+}
+
+function checkSample(context: Context, path: string): Result<bool, string> uses io, alloc {
+  // A sample that does not lex or parse has no gaps to try.
+  const parsed = Common.runNarrac(context, ["parse", path])
+  if (parsed.code != 0) {
+    return Ok(true)
+  }
+  const relative = Files.relativePath(context.repository, path)
+  const reported = runGaps(context, relative, path)
+  if (reported is Err(message)) {
+    return Err(message)
+  }
+  let report = Str.builder()
+  let failed = 0
+  for (const failure of Arrays.values(reported.value.failures)) {
+    if (!isKnownFailure(failure.key) && failed < 50) {
+      Str.append(mutable report, `${failure.block}\n`)
+      failed++
+    }
+  }
+  if (failed == 0) {
+    return Ok(true)
+  }
+  return Err(Str.build(report))
+}
+
+function checkKnownFailures(context: Context): Result<bool, string> uses io, alloc {
+  let failures: Array<string> = []
+  for (const known of Arrays.values(KNOWN_FAILURES)) {
+    const fields = splitString(known.key, " ")
+    const path = Path.join(context.repository, fields[0])
+    if (!Fs.exists(path)) {
+      Arrays.push(mutable failures, `${known.key} [${known.group}] names a missing file`)
+      continue
+    }
+    const reported = runGaps(context, fields[0], path)
+    if (reported is Err(message)) {
+      Arrays.push(mutable failures, `${known.key} [${known.group}] ${message}`)
+      continue
+    }
+    let found = false
+    for (const failure of Arrays.values(reported.value.failures)) {
+      if (failure.key == known.key) {
+        found = true
+        if (failure.kind != known.kind) {
+          Arrays.push(
+            mutable failures,
+            `${known.key} [${known.group}] fails with kind "${failure.kind}", not "${known.kind}"\n${failure.block}`,
+          )
+        }
+      }
+    }
+    if (!found) {
+      Arrays.push(
+        mutable failures,
+        `${known.key} [${known.group}] now passes or is skipped: remove it from KNOWN_FAILURES`,
+      )
+    }
+  }
+  if (Arrays.length(failures) == 0) {
+    return Ok(true)
+  }
+  return Err(Str.join(failures, "\n"))
+}

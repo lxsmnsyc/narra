@@ -147,12 +147,26 @@ _Noreturn NARRA_COLD static void narra_panic(const char* where, const char* msg)
 #endif
 #endif
 
+// std/bench passes a value through this, so the compiler must keep the code that made it.
+#define NARRA_KEEP(pointer) __asm__ volatile("" : : "r"(pointer) : "memory")
+
 #ifndef NARRA_THREADS
 // Live allocation count. With NARRA_CHECK_LEAKS set, the program reports
 // allocations still live at exit, which shows reference counting bugs.
 static int64_t narra_live = 0;
 
 static int64_t narra_live_total(void) { return narra_live; }
+
+// Allocations and bytes handed out since the start, which std/bench reads.
+static int64_t narra_allocated = 0;
+static int64_t narra_allocated_size = 0;
+static int64_t narra_allocated_total(void) { return narra_allocated; }
+static int64_t narra_allocated_size_total(void) { return narra_allocated_size; }
+#define NARRA_COUNT_ALLOC(heap, n) \
+  do { \
+    narra_allocated++; \
+    narra_allocated_size += (int64_t)(n); \
+  } while (0)
 #endif
 
 #if !defined(NARRA_PLAIN_MALLOC) || defined(NARRA_THREADS)
@@ -180,6 +194,8 @@ typedef struct narra_heap {
 #endif
 #ifdef NARRA_THREADS
   int64_t live;
+  int64_t allocated;
+  int64_t allocated_size;
   uint64_t number;
   uint64_t* remote;
   struct narra_heap* next_idle;
@@ -211,6 +227,28 @@ static int64_t narra_live_total(void) {
   pthread_mutex_unlock(&narra_heap_lock);
   return total;
 }
+
+// Allocations and bytes handed out since the start, which std/bench reads.
+static int64_t narra_allocated_total(void) {
+  int64_t total = 0;
+  pthread_mutex_lock(&narra_heap_lock);
+  for (uint64_t i = 0; i < narra_heap_count; i++) total += narra_heaps[i]->allocated;
+  pthread_mutex_unlock(&narra_heap_lock);
+  return total;
+}
+
+static int64_t narra_allocated_size_total(void) {
+  int64_t total = 0;
+  pthread_mutex_lock(&narra_heap_lock);
+  for (uint64_t i = 0; i < narra_heap_count; i++) total += narra_heaps[i]->allocated_size;
+  pthread_mutex_unlock(&narra_heap_lock);
+  return total;
+}
+#define NARRA_COUNT_ALLOC(heap, n) \
+  do { \
+    (heap)->allocated++; \
+    (heap)->allocated_size += (int64_t)(n); \
+  } while (0)
 
 // Gives a started thread a heap: one whose thread has ended, or a new one.
 static void narra_heap_enter(void) {
@@ -381,6 +419,7 @@ static void* narra_alloc(size_t n) {
 #ifdef NARRA_THREADS
   narra_heap* heap = narra_heap_here();
   heap->live++;
+  NARRA_COUNT_ALLOC(heap, n);
 #ifdef NARRA_PLAIN_MALLOC
   void* p = malloc(n ? n : 1);
   if (!p) narra_panic("runtime", "out of memory");
@@ -389,6 +428,7 @@ static void* narra_alloc(size_t n) {
   return narra_block_new(heap, n);
 #endif
 #else
+  NARRA_COUNT_ALLOC(0, n);
 #ifdef NARRA_PLAIN_MALLOC
   void* p = malloc(n ? n : 1);
   if (!p) narra_panic("runtime", "out of memory");
@@ -729,12 +769,16 @@ static void* narra_realloc(void* p, size_t n) {
 #ifdef NARRA_PLAIN_MALLOC
   void* q = realloc(p, n ? n : 1);
   if (!q) narra_panic("runtime", "out of memory");
+  NARRA_COUNT_ALLOC(narra_heap_here(), n);
   return q;
 #else
 #ifdef NARRA_THREADS
   narra_heap* heap = narra_heap_here();
 #endif
-  if (!p) return narra_block_new(NARRA_HEAP_PASS n);
+  if (!p) {
+    NARRA_COUNT_ALLOC(heap, n);
+    return narra_block_new(NARRA_HEAP_PASS n);
+  }
   uint64_t* block = (uint64_t*)p - 1;
   uint64_t size_class = NARRA_SIZE_CLASS(*block);
   // A malloc block stays one, even when it shrinks.
@@ -742,11 +786,13 @@ static void* narra_realloc(void* p, size_t n) {
     if (n > SIZE_MAX - 8) narra_panic("runtime", "out of memory");
     block = realloc(block, n + 8);
     if (!block) narra_panic("runtime", "out of memory");
+    NARRA_COUNT_ALLOC(heap, n);
     return block + 1;
   }
   // A small block that still fits stays; otherwise it moves to another class or to malloc.
   size_t room = (size_t)(size_class << 4) - 8;
   if (n <= room) return p;
+  NARRA_COUNT_ALLOC(heap, n);
   void* q = narra_block_new(NARRA_HEAP_PASS n);
   memcpy(q, p, room);
   narra_block_free(NARRA_HEAP_PASS p);

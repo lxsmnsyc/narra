@@ -439,4 +439,62 @@ if (Property.search(drawProgram, (program) => !crashes(program), rounds: 80) is 
 }
 ```
 
+## Timing code
+
+A benchmark is a program, so it needs no new syntax and no new command. The program builds a `Suite` from its command line arguments, adds a case for each piece of code to time, and returns the result of `Bench.finish`. Put it in a `bench` folder next to `src`:
+
+```narra fragment
+import * as Arrays from "std/array"
+import * as Bench from "std/bench"
+
+function makeInput(size: int): Array<int> uses alloc {
+  let items: Array<int> = []
+  for (let index = 0; index < size; index++) {
+    Arrays.push(mutable items, (index * 7919) % 1000)
+  }
+  return items
+}
+
+export function run(args: Array<string>): int uses io, alloc {
+  let suite = Bench.suite(args)
+  const input = makeInput(1000)
+  Bench.add(mutable suite, "sort 1000 ints", () => {
+    let items = copy(input)
+    Arrays.sort(mutable items)
+    return items
+  })
+  return Bench.finish(suite)
+}
+```
+
+Build and run it with `-release`, because a build without it times checks that the shipped program does not have, and the program says so on standard error:
+
+```text
+narrac run -release bench/sort.nra
+sort 1000 ints   37.1 us/run  +/- 4.5%  4 allocs/run  15.9 KB/run  23552 runs
+1 benched, 0 failed
+```
+
+Each case shows the median time of one run, how far the runs spread, how many allocations and bytes one run makes, and how many runs were timed. `Bench.add` runs the closure many times in batches. The batch grows until it lasts at least a millisecond, and batches then repeat until the time budget is spent, 1000 milliseconds by default, with at least 10 batches, so a case that is slower than the budget still runs at least 10 times and takes longer than the budget.
+
+Only the closure is timed. What runs before `Bench.add`, such as `makeInput` above, runs once and is not timed. A run that must not start from the same input, such as a sort that changes its list, copies the input inside the closure, and the copy is part of the time.
+
+The C compiler removes work whose result nobody reads, and it computes work on constants while compiling. `Bench.add` passes the value that the closure returns to `Bench.keep`, so the closure's work stays. A value that the compiler can see as a constant needs `Bench.keep` too, written where you make it. In the sum below, `Bench.keep(limit)` stops the compiler from replacing the loop with its formula:
+
+```narra fragment
+const limit = 1000
+Bench.keep(limit)
+Bench.add(mutable suite, "sum to a limit", () => {
+  let total = 0
+  for (let index = 0; index < limit; index++) {
+    total += index
+  }
+  return total
+})
+```
+
+The flags go after the file name. `--filter text` runs only the cases whose name contains the text, `--budget 300` spends 300 milliseconds on each case, and `--json` prints one object for a script to read, with the median, mean, minimum, maximum and standard deviation of the time per run in nanoseconds. `--help` lists them. The exit code is 0 when every case ran, 1 when a case failed or `--filter` matched no case, and 2 for a wrong flag.
+
+Two runs of one machine differ by a few percent, and the numbers of a busy machine differ by more. Compare two versions by running each several times, and keep the JSON of each run so that a script can compare the medians.
+
 Next: [11. Files and the system](11-files-and-the-system.md).

@@ -39,7 +39,7 @@ fi
 mkdir -p "$(dirname "$output")"
 
 # The exception flags are those of targetCompilerArguments for the Wasi row
-# (buildtarget.nra); they are copied here, so change both together. It is a
+# (selfhost/src/driver/build/target.nra); they are copied here, so change both together. It is a
 # command, so no -mexec-model=reactor.
 zig cc -target wasm32-wasi -O2 -DNARRA_RELEASE -std=c11 -w \
   -mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \

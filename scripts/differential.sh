@@ -4,7 +4,7 @@
 #
 #   sh scripts/differential.sh <base-ref> [rounds]
 #
-# Inputs: `rounds` generated programs (default 5000, selfhost/tests/src/gendecls.nra)
+# Inputs: `rounds` generated programs (default 5000, selfhost/tests/src/suites/no-panic/declaration-generator.nra)
 # and every .nra file under testdata/. For each input the script compares the exit
 # code, stdout and stderr of `narrac check` and, for what checks clean, `narrac emit`
 # (the C code). Most generated programs have invalid types on purpose and stop at
@@ -86,7 +86,7 @@ echo "differential: building the generator"
 mkdir -p "$work/tool/src"
 cp "$root/scripts/differential/narra.toml" "$work/tool/narra.toml"
 cp "$root/scripts/differential/src/main.nra" "$work/tool/src/main.nra"
-cp "$root/selfhost/tests/src/gendecls.nra" "$work/tool/src/gendecls.nra"
+cp "$root/selfhost/tests/src/suites/no-panic/declaration-generator.nra" "$work/tool/src/gendecls.nra"
 if ! "$old" build -release -o "$work/differential" "$work/tool" > "$work/tool-build-old.log" 2>&1; then
   # Only a base ref from before std/test/property may fall back to the new compiler
   if grep -q 'std/test/property' "$work/tool-build-old.log"; then

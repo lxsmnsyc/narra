@@ -1,0 +1,367 @@
+// A generator of small programs made of struct and enum declarations and uses
+// of what they derive. A program is a list of declarations (GenProgram);
+// renderProgram writes it as Narra text. Types are valid and invalid on
+// purpose: sized integers, floats, fixed arrays and unknown names do not
+// implement Shape, a type may name itself or a later declaration, and names use
+// either case.
+//
+//   drawProgram(draw, maxDeclarations)  a program from a std/test/property draw
+//   renderProgram(program)              the program as source text
+//
+// The generator reads every choice from the draw, so std/test/property shrinks
+// a program by editing the recorded choices. The low end of each choice is the
+// simplest form: no derive, a struct, a leaf type, a capitalized name.
+//
+// The suites that use it: no-panic.nra (no panic in narrac check) and
+// scripts/differential.sh (two compilers agree).
+import * as Arrays from "std/array"
+import * as Int from "std/int"
+import * as Property from "std/test/property"
+import * as Ranges from "std/range"
+import * as Str from "std/string"
+
+export struct GenType {
+  name: string
+  arguments: Array<GenType>
+  isTuple: bool
+}
+
+export struct GenField {
+  name: string
+  type: GenType
+}
+
+export struct GenVariant {
+  name: string
+  fields: Array<GenField>
+}
+
+export struct GenDecl {
+  isEnum: bool
+  name: string
+  traits: Array<string>
+  fields: Array<GenField>
+  variants: Array<GenVariant>
+}
+
+export struct GenProgram {
+  declarations: Array<GenDecl>
+}
+
+const NAME_BASE_COUNT = 4
+const PRESENT_PERCENT = 65
+const UPPER_NAME_BASES = ["Node", "Item", "Expr", "Tree"]
+const LOWER_NAME_BASES = ["node", "item", "expr", "tree"]
+const DERIVE_NAMES = ["Show", "Ordered", "Shape", "Equatable", "Hashable"]
+const VALID_LEAVES = ["bool", "int", "f64", "string", "char"]
+const INVALID_LEAVES = ["u8", "u32", "i64", "f32", "Missing", "Value"]
+const WRAPPERS = ["Option", "Array", "Box", "Map", "Tuple", "Result"]
+
+function drawIndex(draw: Property.Draw, count: int): int uses alloc {
+  return Property.int(draw, 0, count)
+}
+
+function drawChance(draw: Property.Draw, percent: int): bool uses alloc {
+  // True for the low end of the choice, so a shrink moves toward the likely case
+  return drawIndex(draw, 100) < percent
+}
+
+function drawRareChance(draw: Property.Draw, percent: int): bool uses alloc {
+  // True for the high end of the choice, so a shrink moves toward the plain case
+  return drawIndex(draw, 100) >= 100 - percent
+}
+
+function makeLeaf(name: string): GenType uses alloc {
+  const none: Array<GenType> = []
+  return GenType { name: name, arguments: none, isTuple: false }
+}
+
+function makeNamed(name: string, arguments: Array<GenType>): GenType from arguments {
+  return GenType { name: name, arguments: arguments, isTuple: false }
+}
+
+function drawType(draw: Property.Draw, names: Array<string>, depth: int): GenType uses alloc {
+  if (depth >= 3 || drawChance(draw, 35)) {
+    // A leaf: a declared name, a type without Shape, or a plain one.
+    if (Arrays.length(names) > 0 && drawRareChance(draw, 25)) {
+      return makeLeaf(names[drawIndex(draw, Arrays.length(names))])
+    }
+    if (drawRareChance(draw, 15)) {
+      return makeLeaf(INVALID_LEAVES[drawIndex(draw, Arrays.length(INVALID_LEAVES))])
+    }
+    if (drawRareChance(draw, 4)) {
+      return makeNamed("FixedArray", [makeLeaf("int"), makeLeaf("4")])
+    }
+    if (drawRareChance(draw, 4)) {
+      return makeLeaf("(int) => int")
+    }
+    return makeLeaf(VALID_LEAVES[drawIndex(draw, Arrays.length(VALID_LEAVES))])
+  }
+  const wrapper = WRAPPERS[drawIndex(draw, Arrays.length(WRAPPERS))]
+  const inner = drawType(draw, names, depth + 1)
+  if (wrapper == "Map") {
+    let key = makeLeaf("string")
+    if (drawRareChance(draw, 20)) {
+      key = makeLeaf("int")
+    }
+    return makeNamed("Map", [key, inner])
+  }
+  if (wrapper == "Tuple") {
+    const second = drawType(draw, names, depth + 1)
+    return GenType { name: "", arguments: [inner, second], isTuple: true }
+  }
+  if (wrapper == "Result") {
+    return makeNamed("Result", [inner, makeLeaf("string")])
+  }
+  return makeNamed(wrapper, [inner])
+}
+
+function drawFields(
+  draw: Property.Draw,
+  names: Array<string>,
+  count: int,
+): Array<GenField> uses alloc {
+  let fields: Array<GenField> = []
+  for (const index of Ranges.between(0, count)) {
+    Arrays.push(mutable fields, GenField {
+      name: `f${Int.toString(index)}`,
+      type: drawType(draw, names, 0),
+    })
+  }
+  return fields
+}
+
+function drawDerives(draw: Property.Draw): Array<string> uses alloc {
+  let traits: Array<string> = []
+  for (const name of Arrays.values(DERIVE_NAMES)) {
+    // Shape is the derive that writes code, so it is on most of the time.
+    let percent = 30
+    if (name == "Shape") {
+      percent = 70
+    }
+    if (drawRareChance(draw, percent)) {
+      Arrays.push(mutable traits, name)
+    }
+  }
+  return traits
+}
+
+function drawDeclaration(
+  draw: Property.Draw,
+  names: Array<string>,
+  name: string,
+): GenDecl uses alloc {
+  const traits = drawDerives(draw)
+  const noFields: Array<GenField> = []
+  const noVariants: Array<GenVariant> = []
+  if (drawRareChance(draw, 40)) {
+    let variants: Array<GenVariant> = []
+    const variantCount = 1 + drawIndex(draw, 3)
+    for (const index of Ranges.between(0, variantCount)) {
+      const fieldCount = drawIndex(draw, 3)
+      Arrays.push(mutable variants, GenVariant {
+        name: `V${Int.toString(index)}`,
+        fields: drawFields(draw, names, fieldCount),
+      })
+    }
+    return GenDecl {
+      isEnum: true,
+      name: name,
+      traits: traits,
+      fields: noFields,
+      variants: variants,
+    }
+  }
+  const fieldCount = drawIndex(draw, 5)
+  return GenDecl {
+    isEnum: false,
+    name: name,
+    traits: traits,
+    fields: drawFields(draw, names, fieldCount),
+    variants: noVariants,
+  }
+}
+
+function makeSlotName(slot: int, baseIndex: int, isLowercase: bool): string uses alloc {
+  let base = UPPER_NAME_BASES[baseIndex]
+  if (isLowercase) {
+    base = LOWER_NAME_BASES[baseIndex]
+  }
+  return `${base}${Int.toString(slot)}`
+}
+
+export function drawProgram(draw: Property.Draw, maxDeclarations: int): GenProgram uses alloc {
+  // One program in four may use lowercase type names; the others keep them
+  // capitalized, so one crash on a lowercase name does not hide the rest.
+  const mixedCase = drawRareChance(draw, 25)
+  // Every slot has a flag for being in the program, so a shrink drops a
+  // declaration by clearing one choice; a program with no slot in it keeps the first
+  let slotNames: Array<string> = []
+  let isPresent: Array<bool> = []
+  let anyPresent = false
+  for (const slot of Ranges.between(0, maxDeclarations)) {
+    const present = drawRareChance(draw, PRESENT_PERCENT)
+    const isLowercase = mixedCase && drawRareChance(draw, 50)
+    const baseIndex = drawIndex(draw, NAME_BASE_COUNT)
+    Arrays.push(mutable slotNames, makeSlotName(slot, baseIndex, isLowercase))
+    Arrays.push(mutable isPresent, present)
+    anyPresent = anyPresent || present
+  }
+  if (!anyPresent) {
+    isPresent[0] = true
+  }
+  let names: Array<string> = []
+  for (const #[slot, name] of Arrays.entries(slotNames)) {
+    if (isPresent[slot]) {
+      Arrays.push(mutable names, name)
+    }
+  }
+  // A slot out of the program still draws its choices, so the others keep their places on the tape
+  let declarations: Array<GenDecl> = []
+  for (const slot of Ranges.between(0, maxDeclarations)) {
+    const declaration = drawDeclaration(draw, names, slotNames[slot])
+    if (isPresent[slot]) {
+      Arrays.push(mutable declarations, declaration)
+    }
+  }
+  return GenProgram { declarations: declarations }
+}
+
+// --- rendering --------------------------------------------------------------
+
+function renderType(type: GenType): string uses alloc {
+  let parts: Array<string> = []
+  for (const argument of Arrays.values(type.arguments)) {
+    Arrays.push(mutable parts, renderType(argument))
+  }
+  if (type.isTuple) {
+    return `#[${Str.join(parts, ", ")}]`
+  }
+  if (Arrays.length(parts) == 0) {
+    return type.name
+  }
+  return `${type.name}<${Str.join(parts, ", ")}>`
+}
+
+function renderFields(fields: Array<GenField>): string uses alloc {
+  let parts: Array<string> = []
+  for (const field of Arrays.values(fields)) {
+    Arrays.push(mutable parts, `${field.name}: ${renderType(field.type)}`)
+  }
+  return Str.join(parts, ", ")
+}
+
+function renderDeclaration(declaration: GenDecl): string uses alloc {
+  let header = declaration.name
+  if (Arrays.length(declaration.traits) > 0) {
+    header = `${header} derives ${Str.join(declaration.traits, ", ")}`
+  }
+  let lines: Array<string> = []
+  if (declaration.isEnum) {
+    Arrays.push(mutable lines, `enum ${header} {`)
+    for (const variant of Arrays.values(declaration.variants)) {
+      if (Arrays.length(variant.fields) == 0) {
+        Arrays.push(mutable lines, `  ${variant.name}`)
+      } else {
+        Arrays.push(mutable lines, `  ${variant.name}(${renderFields(variant.fields)})`)
+      }
+    }
+  } else {
+    Arrays.push(mutable lines, `struct ${header} {`)
+    for (const field of Arrays.values(declaration.fields)) {
+      Arrays.push(mutable lines, `  ${field.name}: ${renderType(field.type)}`)
+    }
+  }
+  Arrays.push(mutable lines, "}")
+  return Str.join(lines, "\n")
+}
+
+function hasDerive(declaration: GenDecl, name: string): bool {
+  for (const derived of Arrays.values(declaration.traits)) {
+    if (derived == name) {
+      return true
+    }
+  }
+  return false
+}
+
+function renderUse(declaration: GenDecl, index: int): string uses alloc {
+  const number = Int.toString(index)
+  // A declaration that derives nothing reads no value, so its parameter is marked as unused.
+  let parameter = "value"
+  if (Arrays.length(declaration.traits) == 0) {
+    parameter = "_value"
+  }
+  // Each use is exported and returns text built from every value it computes, so a program with
+  // valid types checks clean and reaches the emitter.
+  let lines = [
+    `export function use${number}(${parameter}: ${declaration.name}): string uses alloc {`,
+  ]
+  if (Arrays.length(declaration.traits) == 0) {
+    Arrays.push(mutable lines, "  return \"\"")
+    Arrays.push(mutable lines, "}")
+    return Str.join(lines, "\n")
+  }
+  Arrays.push(mutable lines, "  let text = \"\"")
+  if (hasDerive(declaration, "Show")) {
+    Arrays.push(mutable lines, "  text = `${text}${Show.show(value)}`")
+  }
+  if (hasDerive(declaration, "Shape")) {
+    Arrays.push(mutable lines, "  const encoded = Shape.toValue(value)")
+    Arrays.push(mutable lines, `  const decoded = Shape.fromValue<${declaration.name}>(encoded)`)
+    Arrays.push(mutable lines, "  if (decoded is Ok(_decodedValue)) {")
+    Arrays.push(mutable lines, "    text = `${text}decoded`")
+    Arrays.push(mutable lines, "  }")
+  }
+  if (hasDerive(declaration, "Ordered")) {
+    Arrays.push(mutable lines, "  text = `${text}${Show.show(Ordered.compare(value, value))}`")
+  }
+  if (hasDerive(declaration, "Hashable")) {
+    Arrays.push(mutable lines, "  text = `${text}${Show.show(Hash.of(value))}`")
+  }
+  if (hasDerive(declaration, "Equatable")) {
+    Arrays.push(mutable lines, "  if (value == value) {")
+    Arrays.push(mutable lines, "    text = `${text}same`")
+    Arrays.push(mutable lines, "  }")
+  }
+  Arrays.push(mutable lines, "  return text")
+  Arrays.push(mutable lines, "}")
+  return Str.join(lines, "\n")
+}
+
+function renderImports(program: GenProgram): Array<string> uses alloc {
+  let imports: Array<string> = []
+  let usesShape = false
+  let usesHash = false
+  for (const declaration of Arrays.values(program.declarations)) {
+    if (hasDerive(declaration, "Shape")) {
+      usesShape = true
+    }
+    if (hasDerive(declaration, "Hashable")) {
+      usesHash = true
+    }
+  }
+  if (usesShape) {
+    Arrays.push(mutable imports, "import { Shape } from \"std/shape\"")
+  }
+  if (usesHash) {
+    Arrays.push(mutable imports, "import * as Hash from \"std/hash\"")
+  }
+  return imports
+}
+
+export function renderProgram(program: GenProgram): string uses alloc {
+  let blocks: Array<string> = []
+  const imports = renderImports(program)
+  if (Arrays.length(imports) > 0) {
+    Arrays.push(mutable blocks, Str.join(imports, "\n"))
+  }
+  for (const declaration of Arrays.values(program.declarations)) {
+    Arrays.push(mutable blocks, renderDeclaration(declaration))
+  }
+  for (const #[index, declaration] of Arrays.entries(program.declarations)) {
+    Arrays.push(mutable blocks, renderUse(declaration, index))
+  }
+  Arrays.push(mutable blocks, "export function run(args: Array<string>): int {\n  return 0\n}")
+  return `${Str.join(blocks, "\n\n")}\n`
+}

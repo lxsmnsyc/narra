@@ -1,7 +1,7 @@
 ---
 id: layout-compiler-core
 title: "Move syntax, check, emit, runtime and std of the compiler"
-status: todo
+status: active
 priority: should
 type: feature
 story: file-layout-restructure

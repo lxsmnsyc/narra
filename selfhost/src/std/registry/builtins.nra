@@ -1,0 +1,241 @@
+// The builtin registry: the signature data of the standard library, ported
+// from compiler/internal/narra/builtins.go (Builtin, Module, the registries,
+// registerModule, registerByName, moduleList). The table itself is in
+// std/registry/library.nra. Check and Emit closures are not ported: a builtin names the
+// Go Check function it needs in `check`, and the body checker dispatches on
+// that name (selfhost-check-bodies); the emitter brings its own code
+// (selfhost-emit).
+//
+// Types are kept as their text (`Array<string>`, `Result<int, string>`),
+// because Option, Result and tuple types are instances that only a checker
+// can make. stdType in check/declare/scopes.nra resolves the text.
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Arrays from "std/array"
+import * as Maps from "std/map"
+import * as Ranges from "std/range"
+
+// One std function. check is "" for a builtin with a fixed signature in
+// parameters and result; "fixed" for one whose Go Check is an inline closure
+// that calls checkFixed with parameters and result; otherwise the name of the
+// Go Check function (checkArrayPush), and parameters and result are empty.
+export struct StdFunc {
+  name: string // Builtin.Name: "Str.slice", unique
+  module: string // "std/string", or "" for print, assert and panic
+  key: string // the name an import uses: "slice" (Go's Module.Funcs key)
+  parameters: Array<string> = [] // type text
+  parameterNames: Array<string> = [] // one per parameter, for display only
+  mutables: Array<bool> = [] // Builtin.Mutable; empty means none are mutable
+  result: string = "" // type text; "" when the check computes it
+  effects: Array<string> = [] // "alloc", "io"
+  callbacks: Array<int> = [] // arguments that are function values the builtin calls
+  check: string = ""
+  // For display only, a builtin with a check function writes its signature after the name:
+  // `<T>(mutable items: Array<T>, item: T)`. Effects come from effects. A type
+  // parameter written `T: i8 | u8` stands for one of the listed types.
+  signature: string = ""
+  note: string = "" // for display only, printed as a comment after the signature
+  doc: string = "" // for display only, one sentence for the reference: what the function does
+}
+
+// A type that a builtin std module brings into view without Narra source, such as
+// StringBuilder in std/string. For display only: functions names the functions of the
+// module that work on it.
+export struct StdType {
+  module: string
+  name: string
+  typeParameters: string = "" // `<T>`
+  functions: Array<string>
+  doc: string = "" // for display only, one sentence for the reference
+}
+
+// A std module: its functions by export name (StdFunc indexes) and the types it brings
+// into view.
+export struct StdModule {
+  path: string
+  functions: Map<string, int>
+  types: Array<StdType> = []
+}
+
+export struct Registry {
+  functions: Array<StdFunc>
+  prelude: Map<string, int> // print, assert, panic: the only global functions
+  modules: Map<string, StdModule>
+  order: Array<string> // module paths in registration order
+  byName: Map<string, int> // every builtin by StdFunc.name
+}
+
+export function newRegistry(): Registry uses alloc {
+  return Registry { functions: [], prelude: Map {}, modules: Map {}, order: [], byName: Map {} }
+}
+
+export function register(mutable registry: Registry, builtin: StdFunc) uses alloc {
+  // A row with an empty key registers a std module written in Narra: the module is known, in its place in the order, and has no builtin functions.
+  if (builtin.key == "") {
+    registry.modules[builtin.module] = StdModule { path: builtin.module, functions: Map {} }
+    Arrays.push(mutable registry.order, builtin.module)
+    return
+  }
+  // A duplicate name is a bug in the table.
+  if (registry.byName[builtin.name] is Some(_)) {
+    panic(`duplicate builtin ${builtin.name}`)
+  }
+  const index = Arrays.length(registry.functions)
+  registry.byName[builtin.name] = index
+  Arrays.push(mutable registry.functions, builtin)
+  if (builtin.module == "") {
+    registry.prelude[builtin.key] = index
+    return
+  }
+  if (registry.modules[builtin.module] is Some(module)) {
+    let functions = copy(module.functions)
+    functions[builtin.key] = index
+    registry.modules[builtin.module] = StdModule {
+      path: builtin.module,
+      functions,
+      types: module.types,
+    }
+    return
+  }
+  let functions: Map<string, int> = Map {}
+  functions[builtin.key] = index
+  registry.modules[builtin.module] = StdModule { path: builtin.module, functions }
+  Arrays.push(mutable registry.order, builtin.module)
+}
+
+export function registerType(mutable registry: Registry, builtinType: StdType) uses alloc {
+  // A type belongs to a module that its functions registered.
+  if (registry.modules[builtinType.module] is Some(module)) {
+    let types = copy(module.types)
+    Arrays.push(mutable types, builtinType)
+    registry.modules[builtinType.module] = StdModule {
+      path: module.path,
+      functions: module.functions,
+      types,
+    }
+    return
+  }
+  panic(`builtin type ${builtinType.name} of the unknown module ${builtinType.module}`)
+}
+
+export function moduleOrder(registry: Registry): Array<string> uses alloc {
+  // std/int, std/float and std/string come first, then the rest in registration order.
+  let paths: Array<string> = []
+  const first = ["std/int", "std/float", "std/string"]
+  for (const path of Arrays.values(first)) {
+    if (registry.modules[path] is Some(_)) {
+      Arrays.push(mutable paths, path)
+    }
+  }
+  for (const path of Arrays.values(registry.order)) {
+    if (path != "std/int" && path != "std/float" && path != "std/string") {
+      Arrays.push(mutable paths, path)
+    }
+  }
+  return paths
+}
+
+export function moduleList(registry: Registry): string uses alloc {
+  // std/internal/... is not named: only std modules can import it.
+  let paths: Array<string> = []
+  for (const path of Arrays.values(moduleOrder(registry))) {
+    if (!Str.startsWith(path, "std/internal/")) {
+      Arrays.push(mutable paths, path)
+    }
+  }
+  const count = Arrays.length(paths)
+  if (count < 2) {
+    return Str.join(paths, "")
+  }
+  let head: Array<string> = []
+  for (const path of Arrays.values(paths)) {
+    if (Arrays.length(head) < count - 1) {
+      Arrays.push(mutable head, path)
+    }
+  }
+  return `${Str.join(head, ", ")} and ${paths[count - 1]}`
+}
+
+export function dump(registry: Registry): string uses alloc {
+  let builder = Str.builder()
+  dumpModule(mutable builder, registry, "", registry.prelude)
+  for (const path of Arrays.values(moduleOrder(registry))) {
+    if (registry.modules[path] is Some(module)) {
+      dumpModule(mutable builder, registry, path, module.functions)
+    }
+  }
+  return Str.build(builder)
+}
+
+function dumpModule(
+  mutable builder: StringBuilder,
+  registry: Registry,
+  _path: string,
+  functions: Map<string, int>,
+) uses alloc {
+  let names: Array<string> = []
+  for (const name of Maps.keys(functions)) {
+    Arrays.push(mutable names, name)
+  }
+  Arrays.sort(mutable names)
+  for (const name of Arrays.values(names)) {
+    if (functions[name] is Some(index)) {
+      dumpFunc(mutable builder, registry.functions[index])
+    }
+  }
+}
+
+function dumpFunc(mutable builder: StringBuilder, builtin: StdFunc) uses alloc {
+  Str.append(
+    mutable builder,
+    `builtin module="${builtin.module}" export=${builtin.key} ${builtin.name}\n`,
+  )
+  // A "fixed" builtin also prints its signature as `fixed param` and `fixed result` lines,
+  // which Go cannot print (TestSelfhostBuiltins checks them by compiling a call and
+  // removes them before comparing).
+  const fixed = builtin.check == "fixed"
+  let prefix = "  "
+  if (fixed) {
+    prefix = "  fixed "
+  }
+  for (const index of Ranges.between(0, Arrays.length(builtin.parameters))) {
+    let flag = ""
+    if (index < Arrays.length(builtin.mutables) && builtin.mutables[index]) {
+      flag = "mutable "
+    }
+    Str.append(mutable builder, `${prefix}param ${flag}${builtin.parameters[index]}\n`)
+  }
+  if (Arrays.length(builtin.parameters) == 0 && !fixed && Arrays.length(builtin.mutables) > 0) {
+    let flags: Array<string> = []
+    for (const isMutable of Arrays.values(builtin.mutables)) {
+      if (isMutable) {
+        Arrays.push(mutable flags, "true")
+      } else {
+        Arrays.push(mutable flags, "false")
+      }
+    }
+    Str.append(mutable builder, `  mutable ${Str.join(flags, ",")}\n`)
+  }
+  if (builtin.result != "") {
+    Str.append(mutable builder, `${prefix}result ${builtin.result}\n`)
+  }
+  if (Arrays.length(builtin.effects) > 0) {
+    Str.append(mutable builder, `  effects ${Str.join(builtin.effects, ",")}\n`)
+  }
+  if (Arrays.length(builtin.callbacks) > 0) {
+    let indexes: Array<string> = []
+    for (const callback of Arrays.values(builtin.callbacks)) {
+      Arrays.push(mutable indexes, Int.toString(callback))
+    }
+    Str.append(mutable builder, `  callbacks ${Str.join(indexes, ",")}\n`)
+  }
+  if (builtin.check != "") {
+    Str.append(mutable builder, `  check ${builtin.check}\n`)
+  }
+  if (builtin.signature != "") {
+    Str.append(mutable builder, `  signature ${builtin.signature}\n`)
+  }
+  if (builtin.note != "") {
+    Str.append(mutable builder, `  note ${builtin.note}\n`)
+  }
+}

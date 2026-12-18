@@ -1,7 +1,7 @@
 ---
 id: file-layout-restructure
 title: "Nested, kebab-case file layout for the compiler and its tools"
-status: todo
+status: active
 priority: should
 type: story
 story: 

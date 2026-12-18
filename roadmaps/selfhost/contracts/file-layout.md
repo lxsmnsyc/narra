@@ -1,9 +1,9 @@
 ---
 name: file-layout
-version: 1
+version: 2
 status: frozen
 audience: public
-approved: 2026-12-15
+approved: 2026-12-18
 defined_by: layout-map
 ---
 
@@ -124,6 +124,21 @@ Notes on single choices:
 - `runtime/std/<name>.nra` is generated from `selfhost/runtime/std_<name>.c` with `_` turned into `-` (`std_async_io.c` becomes `runtime/std/async-io.nra`). The rule of `runtimeTarget` in `selfhost/tests/src/generated.nra` changes to match. The four others: `runtime.h` to `runtime/core.nra`, `runtime_map.h` to `runtime/map.nra`, `closure_env.c` to `runtime/closure-env.nra`, `test_runner.c` to `runtime/test-runner.nra`; `runtime/text.nra` is by hand.
 - The package test program moves from `checks.nra` to `check/main.nra`, with the other `check*.nra`. The `entry = "checks.run"` line of each package manifest becomes `entry = "check/main.run"` (the examples already use `<package>/main.run`).
 - `gendecls.nra` is copied by `scripts/differential.sh` into a scratch package; its path in that script follows the move (`suites/no-panic/declaration-generator.nra`).
+
+### Version 2: the compiler under `compiler/` (maintainer, 2026-12-18)
+
+After every other move of the story, the compiler's folder `selfhost/` becomes `compiler/`, in one rename:
+
+| Old path | New path |
+| --- | --- |
+| `selfhost/src/` | `compiler/src/` |
+| `selfhost/tests/` | `compiler/tests/` |
+| `selfhost/runtime/` | `compiler/runtime/` |
+| `selfhost/bootstrap.sh`, `selfhost/narra.toml`, `selfhost/CLAUDE.md` | `compiler/bootstrap.sh`, `compiler/narra.toml`, `compiler/CLAUDE.md` |
+| `compiler/README.md` | stays |
+| `seed/` (the pin, once node `seed-from-release` removed `narrac.c`) | `compiler/seed/` |
+
+The package name stays `narrac`, so module paths (`narrac/check/check`) and imports do not change. Every path under `selfhost/` in the tables above maps to the same path under `compiler/`. Node `layout-compiler-root` does the rename after `seed-from-release`, so no seed is regenerated for it.
 
 ## Interface
 

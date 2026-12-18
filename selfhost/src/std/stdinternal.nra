@@ -1,4 +1,4 @@
-// The registry rows, checks and emitters of std/internal (cell, coroutine, float, probe, math, clock, terminal, entropy and digest).
+// The registry rows, checks and emitters of std/internal (cell, coroutine, float, probe, math, clock, terminal, entropy, digest and bench).
 import { StdFunc } from "narrac/std/builtins"
 import { Type } from "narrac/check/types"
 import { Checker, Walker, getExpressionId } from "narrac/check/check"
@@ -204,6 +204,47 @@ export const INTERNAL_ENTROPY_FUNCS: Array<StdFunc> = [
   },
 ]
 
+export const INTERNAL_BENCH_FUNCS: Array<StdFunc> = [
+  // std/bench is Narra source (std/src/bench.nra): a module row with no function.
+  StdFunc { name: "std/bench", module: "std/bench", key: "", check: "source" },
+  StdFunc {
+    name: "Measure.keep",
+    module: "std/internal/bench",
+    key: "keep",
+    check: "checkMeasureKeep",
+  },
+  StdFunc {
+    name: "Measure.allocations",
+    module: "std/internal/bench",
+    key: "allocations",
+    parameters: [],
+    result: "int",
+    effects: ["io"],
+  },
+  StdFunc {
+    name: "Measure.allocatedBytes",
+    module: "std/internal/bench",
+    key: "allocatedBytes",
+    parameters: [],
+    result: "int",
+    effects: ["io"],
+  },
+]
+
+function checkMeasureKeep<W: Walker>(
+  mutable checker: Checker,
+  walker: W,
+  pos: Pos,
+  arguments: Array<Arg>,
+  name: string,
+): Type uses alloc {
+  if (!checkArgumentCount(mutable checker, walker, pos, arguments, name, 1)) {
+    return Type.TVoid
+  }
+  checkExpression(mutable checker, walker, arguments[0].value, None)
+  return Type.TVoid
+}
+
 function checkCoResume<W: Walker>(
   mutable checker: Checker,
   walker: W,
@@ -290,6 +331,9 @@ export function checkInternalCall<W: Walker>(
   if (kind == "checkCoResume") {
     return checkCoResume(mutable checker, walker, pos, arguments, name)
   }
+  if (kind == "checkMeasureKeep") {
+    return checkMeasureKeep(mutable checker, walker, pos, arguments, name)
+  }
   panic(`checkStdCall: no port of the check ${kind} (${name})`)
 }
 
@@ -354,6 +398,24 @@ function emitCompressDigest<W: EmitWalker>(
     call = "narra_digest_compress_sha1"
   }
   return plain(`${call}((*${pointer})->items, (*${pointer})->len, ${data}, ${offset}, ${blocks})`)
+}
+
+function emitMeasureKeep<W: EmitWalker>(
+  walker: W,
+  mutable emitter: Emitter,
+  arguments: Array<Arg>,
+): Code uses alloc {
+  // The value goes through a compiler barrier, so the code that made it cannot be removed.
+  const type = copy(readNodeType(emitter, getExpressionId(arguments[0].value)))
+  const code = EmitWalker.emitExpression(walker, mutable emitter, arguments[0].value)
+  let name = ""
+  if (code.owned) {
+    name = ownedTemp(mutable emitter, type, code.text)
+  } else {
+    name = temp(mutable emitter, type, code.text)
+  }
+  writeLine(mutable emitter, `NARRA_KEEP(&${name});`)
+  return plain("((void)0)")
 }
 
 function emitCellStore<W: EmitWalker>(
@@ -430,6 +492,15 @@ export function emitInternalCall<W: EmitWalker>(
   if (name == "Tty.columns") {
     const descriptor = argumentText(walker, mutable emitter, arguments, 0)
     return plain(`narra_terminal_columns(${descriptor})`)
+  }
+  if (name == "Measure.keep") {
+    return emitMeasureKeep(walker, mutable emitter, arguments)
+  }
+  if (name == "Measure.allocations") {
+    return plain("narra_allocated_total()")
+  }
+  if (name == "Measure.allocatedBytes") {
+    return plain("narra_allocated_size_total()")
   }
   if (name == "Entropy.seed") {
     return plain("narra_entropy_seed()")

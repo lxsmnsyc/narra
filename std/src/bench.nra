@@ -1,0 +1,451 @@
+// std/bench: time the code of a program, from a program.
+//
+// A benchmark is an ordinary program whose `run` builds a Suite from its arguments, adds cases and
+// ends with `Bench.finish`. Build it with `-release`, since a debug build times the checks that
+// release code leaves out: `narrac run -release bench/sort.nra -- --filter sort --json`.
+//
+//     export function run(args: Array<string>): int uses io, alloc {
+//       let suite = Bench.suite(args)
+//       Bench.add(mutable suite, "sort 1000 ints", () => sortedInput(1000))
+//       return Bench.finish(suite)
+//     }
+//
+// Code that runs before `add` is setup and is not timed. The closure of a case is the timed part:
+// it runs in batches of equal size, the batch doubles until one batch lasts at least a millisecond,
+// and batches then run until the budget is spent, with at least 10 of them. A case reports the
+// median time per run, with the spread, and the allocations and bytes of one run.
+
+import * as Args from "std/args"
+import { ArgsError, Command, Flag } from "std/args"
+import * as Arrays from "std/array"
+import * as Build from "std/build"
+import * as Char from "std/char"
+import * as Float from "std/float"
+import * as Int from "std/int"
+import * as Io from "std/io"
+import * as Math from "std/math"
+import * as Str from "std/string"
+import * as Time from "std/time"
+import * as Measure from "std/internal/bench"
+
+const DEFAULT_BUDGET_MS = 1000
+const MIN_SAMPLES = 10
+const MIN_BATCH_NANOS = 1000000
+const MAX_BATCH_RUNS = 1073741824
+
+/// The cases of one program and the options it was given. The fields are for `finish`; add cases
+/// with `add`.
+export struct Suite {
+  filter: string
+  budgetMS: int
+  json: bool
+  stopped: bool
+  exitCode: int
+  results: Array<Measurement>
+}
+
+/// What one case measured. `nanoseconds` is the time of one run in nanoseconds. A case that did
+/// not run has the status `failed` and a message.
+export struct Measurement {
+  name: string
+  status: string
+  message: string
+  runs: int
+  samples: int
+  median: f64
+  mean: f64
+  min: f64
+  max: f64
+  standardDeviation: f64
+  allocations: int
+  bytes: int
+}
+
+struct Batch {
+  nanoseconds: int
+  allocations: int
+  bytes: int
+}
+
+function describeCommand(): Command uses alloc {
+  return Command {
+    name: "bench",
+    summary: "run the benchmark cases of this program",
+    flags: [
+      Flag { name: "filter", value: "text", help: "run the cases whose name contains the text" },
+      Flag {
+        name: "budget",
+        value: "milliseconds",
+        help: `time spent on each case, ${Int.toString(DEFAULT_BUDGET_MS)} by default`,
+      },
+      Flag { name: "json", help: "print one JSON object instead of one line per case" },
+    ],
+  }
+}
+
+/// Reads `--filter <text>`, `--budget <milliseconds>` and `--json` from the arguments that `run`
+/// receives. A wrong argument or `--help` prints its message and makes every `add` do nothing;
+/// `finish` then returns 2 or 0.
+export function suite(arguments: Array<string>): Suite uses io, alloc {
+  let result = Suite {
+    filter: "",
+    budgetMS: DEFAULT_BUDGET_MS,
+    json: false,
+    stopped: false,
+    exitCode: 0,
+    results: [],
+  }
+  const command = describeCommand()
+  // `narrac run file.nra -- --json` hands the `--` to the program as its first argument, and
+  // `Args.parse` would read every flag after it as a positional, so it is dropped here.
+  let given: Array<string> = []
+  for (let index = 0; index < Arrays.length(arguments); index++) {
+    if (index != 1 || arguments[index] != "--") {
+      Arrays.push(mutable given, arguments[index])
+    }
+  }
+  const parsed = Args.parse(command, given)
+  if (parsed is Err(error)) {
+    result.stopped = true
+    match (error) {
+      ArgsError.Help(path) => Io.write(Args.help(command, path))
+      _ => {
+        Io.writeError(`${Args.formatError(error)}\n`)
+        result.exitCode = 2
+      }
+    }
+    return result
+  }
+  const options = parsed.value
+  result.json = Args.has(options, "json")
+  if (Args.value(options, "filter") is Some(text)) {
+    result.filter = text
+  }
+  if (Args.value(options, "budget") is Some(text)) {
+    let milliseconds = 0
+    if (Int.parse(text, 10) is Ok(parsedMilliseconds)) {
+      milliseconds = parsedMilliseconds
+    }
+    if (milliseconds > 0) {
+      result.budgetMS = milliseconds
+    } else {
+      Io.writeError(`--budget needs a positive number of milliseconds, got "${text}"\n`)
+      result.stopped = true
+      result.exitCode = 2
+    }
+  }
+  if (Build.debug && !result.stopped) {
+    Io.writeError(
+      "warning: not a release build; build with -release for numbers that mean anything\n",
+    )
+  }
+  return result
+}
+
+/// Passes the value through a compiler barrier, so the code that made it cannot be removed as
+/// unused. `add` does this for the result of each run; call it on an input that the compiler could
+/// fold into a constant, or on a value in the middle of a body.
+export function keep<T>(value: T) {
+  Measure.keep(value)
+}
+
+/// Runs the case when its name contains the suite's `--filter` text, and records the result.
+/// `body` runs many times and is the only timed code. Its result goes through `keep`, and its
+/// release is part of the run. A second case with the same name fails.
+export function add<T, effect E>(
+  mutable suite: Suite,
+  name: string,
+  escaping body: () => T uses E,
+) uses io, alloc, E {
+  if (!isSelected(suite, name)) {
+    return
+  }
+  const message = findProblem(suite, name)
+  if (message != "") {
+    record(mutable suite, failedMeasurement(name, message))
+    return
+  }
+  const measurement = measure(name, suite.budgetMS, (count: int) => {
+    const allocationsBefore = Measure.allocations()
+    const bytesBefore = Measure.allocatedBytes()
+    const started = Time.now()
+    for (let run = 0; run < count; run++) {
+      const result = body()
+      Measure.keep(result)
+    }
+    const elapsed = Time.asNanoseconds(Time.elapsed(started))
+    return Batch {
+      nanoseconds: elapsed,
+      allocations: Measure.allocations() - allocationsBefore,
+      bytes: Measure.allocatedBytes() - bytesBefore,
+    }
+  })
+  record(mutable suite, measurement)
+}
+
+/// Prints the summary and gives the exit code of the program: 0 when every case ran, 1 when a case
+/// failed or `--filter` matched nothing, and 2 for a wrong argument. With `--json` it prints one
+/// object with the `version`, the `budgetMS` and the `benches`; otherwise the lines came out as
+/// each case finished, and this prints the count.
+export function finish(suite: Suite): int uses io, alloc {
+  if (suite.stopped) {
+    return suite.exitCode
+  }
+  let code = 0
+  let failed = 0
+  for (const measurement of suite.results) {
+    if (measurement.status != "ok") {
+      failed++
+    }
+  }
+  if (failed > 0) {
+    code = 1
+  }
+  if (Arrays.length(suite.results) == 0 && suite.filter != "") {
+    Io.writeError(`no benches match "${suite.filter}"\n`)
+    code = 1
+  }
+  if (suite.json) {
+    Io.write(`${writeJSON(suite)}\n`)
+  } else {
+    const count = Arrays.length(suite.results)
+    Io.write(`${Int.toString(count)} benched, ${Int.toString(failed)} failed\n`)
+  }
+  return code
+}
+
+function isSelected(suite: Suite, name: string): bool {
+  return !suite.stopped && Str.contains(name, suite.filter)
+}
+
+function findProblem(suite: Suite, name: string): string {
+  if (name == "") {
+    return "the name is empty"
+  }
+  for (const measurement of suite.results) {
+    if (measurement.name == name) {
+      return "a case with this name already ran"
+    }
+  }
+  return ""
+}
+
+function record(mutable suite: Suite, measurement: Measurement) uses io, alloc {
+  if (!suite.json) {
+    Io.write(`${writeLine(measurement)}\n`)
+  }
+  Arrays.push(mutable suite.results, measurement)
+}
+
+function failedMeasurement(name: string, message: string): Measurement {
+  return Measurement {
+    name,
+    status: "failed",
+    message,
+    runs: 0,
+    samples: 0,
+    median: 0.0,
+    mean: 0.0,
+    min: 0.0,
+    max: 0.0,
+    standardDeviation: 0.0,
+    allocations: 0,
+    bytes: 0,
+  }
+}
+
+function measure<effect E>(
+  name: string,
+  budgetMS: int,
+  runBatch: (count: int) => Batch uses E,
+): Measurement uses io, alloc, E {
+  // The first batch also warms the code and the caches; the batch doubles until it is long enough
+  // to time.
+  let count = 1
+  let batch = runBatch(count)
+  while (shouldGrowBatch(batch.nanoseconds, count)) {
+    count = count * 2
+    batch = runBatch(count)
+  }
+  let samples: Array<f64> = []
+  let runs = 0
+  let allocations = 0
+  let bytes = 0
+  const started = Time.now()
+  const budgetNanoseconds = budgetMS * 1000000
+  while (
+    shouldSampleMore(
+      Arrays.length(samples),
+      Time.asNanoseconds(Time.elapsed(started)),
+      budgetNanoseconds,
+    )
+  ) {
+    batch = runBatch(count)
+    Arrays.push(mutable samples, Float.fromInt(batch.nanoseconds) / Float.fromInt(count))
+    runs += count
+    allocations += batch.allocations
+    bytes += batch.bytes
+  }
+  return summarize(name, samples, runs, allocations, bytes)
+}
+
+/// Turns the samples of a case into its statistics. Each sample is the time of one run in
+/// nanoseconds; `runs`, `allocations` and `bytes` are the totals over all the samples. The median
+/// of an even count is the mean of the two middle samples, the standard deviation divides by one
+/// less than the count, `allocations` and `bytes` are per run rounded to the nearest whole number
+/// (halves up), and no samples give zeros.
+export function summarize(
+  name: string,
+  samples: Array<f64>,
+  runs: int,
+  allocations: int,
+  bytes: int,
+): Measurement uses alloc {
+  let sorted = copy(samples)
+  Arrays.sort(mutable sorted)
+  const count = Arrays.length(sorted)
+  if (count == 0) {
+    return failedMeasurement(name, "")
+  }
+  let total = 0.0
+  for (const sample of sorted) {
+    total += sample
+  }
+  const mean = total / Float.fromInt(count)
+  let squares = 0.0
+  for (const sample of sorted) {
+    squares += (sample - mean) * (sample - mean)
+  }
+  let standardDeviation = 0.0
+  if (count > 1) {
+    standardDeviation = Math.sqrt(squares / Float.fromInt(count - 1))
+  }
+  let median = sorted[count / 2]
+  if (count % 2 == 0) {
+    median = (sorted[count / 2 - 1] + sorted[count / 2]) / 2.0
+  }
+  return Measurement {
+    name,
+    status: "ok",
+    message: "",
+    runs,
+    samples: count,
+    median,
+    mean,
+    min: sorted[0],
+    max: sorted[count - 1],
+    standardDeviation,
+    allocations: divideRounded(allocations, runs),
+    bytes: divideRounded(bytes, runs),
+  }
+}
+
+function divideRounded(total: int, count: int): int {
+  const divisor = count * 2
+  if (divisor == 0) {
+    return 0
+  }
+  return (total * 2 + count) / divisor
+}
+
+function shouldGrowBatch(nanoseconds: int, count: int): bool {
+  return nanoseconds < MIN_BATCH_NANOS && count < MAX_BATCH_RUNS
+}
+
+function shouldSampleMore(samples: int, elapsedNanoseconds: int, budgetNanoseconds: int): bool {
+  return samples < MIN_SAMPLES || elapsedNanoseconds < budgetNanoseconds
+}
+
+function formatFixed(value: f64, digits: int): string uses alloc {
+  if (Float.toFixed(value, digits) is Some(text)) {
+    return text
+  }
+  return Float.toString(value)
+}
+
+function formatTime(nanoseconds: f64): string uses alloc {
+  if (nanoseconds < 1000.0) {
+    return `${formatFixed(nanoseconds, 1)} ns`
+  }
+  if (nanoseconds < 1000000.0) {
+    return `${formatFixed(nanoseconds / 1000.0, 1)} us`
+  }
+  if (nanoseconds < 1000000000.0) {
+    return `${formatFixed(nanoseconds / 1000000.0, 1)} ms`
+  }
+  return `${formatFixed(nanoseconds / 1000000000.0, 2)} s`
+}
+
+function formatBytes(bytes: int): string uses alloc {
+  if (bytes < 1024) {
+    return `${Int.toString(bytes)} B`
+  }
+  if (bytes < 1048576) {
+    return `${formatFixed(Float.fromInt(bytes) / 1024.0, 1)} KB`
+  }
+  return `${formatFixed(Float.fromInt(bytes) / 1048576.0, 1)} MB`
+}
+
+function writeLine(measurement: Measurement): string uses alloc {
+  if (measurement.status != "ok") {
+    return `${measurement.name}   FAILED: ${measurement.message}`
+  }
+  let spread = 0.0
+  if (measurement.mean > 0.0) {
+    spread = measurement.standardDeviation / measurement.mean * 100.0
+  }
+  const time = formatTime(measurement.median)
+  const allocations = Int.toString(measurement.allocations)
+  const bytes = formatBytes(measurement.bytes)
+  const runs = Int.toString(measurement.runs)
+  return `${measurement.name}   ${time}/run  +/- ${formatFixed(spread, 1)}%  ${allocations} allocs/run  ${bytes}/run  ${runs} runs`
+}
+
+function quoteJSON(text: string): string uses alloc {
+  let builder = Str.builder()
+  Str.append(mutable builder, "\"")
+  for (const character of Str.chars(text)) {
+    const code = Char.code(character)
+    if (character == '"') {
+      Str.append(mutable builder, "\\\"")
+    } else if (character == '\\') {
+      Str.append(mutable builder, "\\\\")
+    } else if (code < 32) {
+      let prefix = "\\u00"
+      if (code < 16) {
+        prefix = "\\u000"
+      }
+      Str.append(mutable builder, `${prefix}${Int.toHex(code)}`)
+    } else {
+      Str.appendChar(mutable builder, character)
+    }
+  }
+  Str.append(mutable builder, "\"")
+  return Str.build(builder)
+}
+
+function writeMeasurementJSON(measurement: Measurement): string uses alloc {
+  const name = quoteJSON(measurement.name)
+  if (measurement.status != "ok") {
+    const message = quoteJSON(measurement.message)
+    return `{"name":${name},"status":"failed","message":${message}}`
+  }
+  const median = Float.toString(measurement.median)
+  const mean = Float.toString(measurement.mean)
+  const min = Float.toString(measurement.min)
+  const max = Float.toString(measurement.max)
+  const deviation = Float.toString(measurement.standardDeviation)
+  const spread = `{"median":${median},"mean":${mean},"min":${min},"max":${max},"standardDeviation":${deviation}}`
+  const counts = `"runs":${Int.toString(measurement.runs)},"samples":${Int.toString(measurement.samples)}`
+  const memory = `"allocationsPerRun":${Int.toString(measurement.allocations)},"bytesPerRun":${Int.toString(measurement.bytes)}`
+  return `{"name":${name},"status":"ok",${counts},"nsPerRun":${spread},${memory}}`
+}
+
+function writeJSON(suite: Suite): string uses alloc {
+  let entries: Array<string> = []
+  for (const measurement of suite.results) {
+    Arrays.push(mutable entries, writeMeasurementJSON(measurement))
+  }
+  const budget = Int.toString(suite.budgetMS)
+  return `{"version":1,"budgetMS":${budget},"benches":[${Str.join(entries, ",")}]}`
+}

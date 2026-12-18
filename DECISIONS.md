@@ -2107,3 +2107,16 @@ Decision (maintainer, 2026-11-27): version selection picks one version per compa
 - **Amends** D16 and SPEC section 15 ("one version per package").
 
 Built (branch feat/compatibility-lines): selection by line, pruning and the C check in `selfhost/src/driver/depresolve.nra`; build names and import renaming in `selfhost/src/driver/depload.nra` and `modules.nra`.
+
+## D84 amendment. `Shape.readJSON` decodes JSON without a `Value` tree
+
+Decision: `Shape` gets a third function, `readJSON(mutable reader: JSONReader): Result<Self, string>`. `Json.decode<T>` calls it on the text, so `T` is built as the text is read and no `Value` tree exists in between. `JSONReader` is a pull scanner in `std/internal/json` that `std/shape` exports under that name. The compiler provides `readJSON` for the same types as `fromValue`, and `derives Shape` writes it. An `implement Shape` block must write it too; the simple form reads a `Value` and calls `fromValue`. Only JSON streams. TOML and YAML stay on `Value` and `fromValue`. Chosen by the maintainer on 2026-12-17 for issue 191, where `Json.decode` of 18 MB of text peaked at 246 MB and the tree was 95 percent of it.
+
+- **Reason.** Each JSON object became a `Map` with five arrays and a string per key, about 1.1 KB per small record. Reading into the type keeps the peak near the text plus the result.
+- **Mechanism.** `nextKey` and `keyIs` match a key against a field name by bytes with no allocation. A key that is not a field is skipped with `skipValue`, which checks its syntax and builds nothing. A derived enum streams when `"type"` is the first key and holds Text; any other object is rewound and read as a `Value`, then given to `fromValue`.
+- **Errors.** A failed `readJSON` makes `Json.decode` scan the whole text again, and a syntax error found there wins, as it did when the whole text was parsed first. The success path scans once.
+- **Differences from `fromValue` on a tree.** Errors come in text order, where `fromValue` goes in declaration order. A key that repeats is read each time, so an error in an earlier copy is reported. A second `"type"` in an enum is skipped. A tuple reads its items in order, and its length error is reported when the list ends or runs on, so an item error before that comes first.
+- **Alternative rejected.** A format-neutral `Decoder` enum of events that every format produces: it puts a variant match between every value and its reader, and it asks TOML and YAML to fit a pull model they do not have yet.
+- **Alternative rejected.** A `Decoder` trait with generic trait functions, as in serde: trait functions cannot take their own type parameters, so each type would need an implementation per format.
+- **Alternative rejected.** An event stream that the type consumes: the type has to hold partial state for every nesting level, which is what the tree avoided.
+- **Cost.** Every hand-written `implement Shape` block gains one function. A format other than JSON that wants streaming adds its own function and reader later. Two paths still scan twice: an enum whose "type" key is not first (it is read as a `Value`), and any failed decode (the rescan for a syntax error).

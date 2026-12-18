@@ -18,6 +18,8 @@ import * as Int from "std/int"
 import * as Float from "std/float"
 import * as Arrays from "std/array"
 import * as Maps from "std/map"
+import * as Reading from "std/internal/json"
+import { JSONReader as Reader } from "std/internal/json"
 
 /// A tree of structured data that `std/json` and `std/toml` read and write. `Int` and `Float` are
 /// separate so a 64-bit integer keeps its exact value, and a `Record` keeps its fields in the order
@@ -32,12 +34,18 @@ export enum Value implements Shape {
   Record(fields: Map<string, Value>)
 }
 
+/// The reader that `readJSON` takes: it walks JSON text once and gives the next value of the type being built.
+export type JSONReader = Reader
+
 /// Converts a type to and from a `Value`, which the encode and decode functions of `std/json` and
 /// `std/toml` use. A struct or enum gets it with `derives Shape`, and `fromValue` fails with a
-/// `<path>: <reason>` message.
+/// `<path>: <reason>` message. `readJSON` builds the type straight from JSON text, which
+/// `Json.decode` uses; a hand-written implementation can read a `Value` with `Shape.readJSON<Value>`
+/// and pass it to `fromValue`.
 export trait Shape {
   function toValue(value: Self): Value from value uses alloc
   function fromValue(value: Value): Result<Self, string> from value uses alloc
+  function readJSON(mutable reader: JSONReader): Result<Self, string> uses alloc
 }
 
 implement Shape for Value {
@@ -48,6 +56,96 @@ implement Shape for Value {
   function fromValue(value: Value): Result<Value, string> from value uses alloc {
     return Ok(value)
   }
+
+  function readJSON(mutable reader: JSONReader): Result<Value, string> uses alloc {
+    return readValue(mutable reader)
+  }
+}
+
+function readValue(mutable reader: Reader): Result<Value, string> uses alloc {
+  const kind = Reading.peekKind(mutable reader)
+  if (kind is Err(message)) {
+    return Err(message)
+  }
+  if (kind.value is Reading.Kind.Null) {
+    const read = Reading.readNull(mutable reader)
+    if (read is Err(message)) {
+      return Err(message)
+    }
+    return Ok(Value.Null)
+  }
+  if (kind.value is Reading.Kind.Bool) {
+    const read = Reading.readBool(mutable reader)
+    if (read is Err(message)) {
+      return Err(message)
+    }
+    return Ok(Value.Bool(read.value))
+  }
+  if (kind.value is Reading.Kind.Int) {
+    const read = Reading.readInt(mutable reader)
+    if (read is Err(message)) {
+      return Err(message)
+    }
+    return Ok(Value.Int(read.value))
+  }
+  if (kind.value is Reading.Kind.Float) {
+    const read = Reading.readFloat(mutable reader)
+    if (read is Err(message)) {
+      return Err(message)
+    }
+    return Ok(Value.Float(read.value))
+  }
+  if (kind.value is Reading.Kind.Text) {
+    const read = Reading.readString(mutable reader)
+    if (read is Err(message)) {
+      return Err(message)
+    }
+    return Ok(Value.Text(read.value))
+  }
+  if (kind.value is Reading.Kind.List) {
+    const opened = Reading.beginList(mutable reader)
+    if (opened is Err(message)) {
+      return Err(message)
+    }
+    let items: Array<Value> = []
+    while (true) {
+      const more = Reading.nextItem(mutable reader)
+      if (more is Err(message)) {
+        return Err(message)
+      }
+      if (!more.value) {
+        break
+      }
+      const item = readValue(mutable reader)
+      if (item is Err(message)) {
+        return Err(message)
+      }
+      Arrays.push(mutable items, item.value)
+    }
+    return Ok(Value.List(items))
+  }
+  const opened = Reading.beginRecord(mutable reader)
+  if (opened is Err(message)) {
+    return Err(message)
+  }
+  let fields: Map<string, Value> = Map {}
+  while (true) {
+    const more = Reading.nextKey(mutable reader)
+    if (more is Err(message)) {
+      return Err(message)
+    }
+    if (!more.value) {
+      break
+    }
+    const key = Reading.copyKey(reader)
+    const field = readValue(mutable reader)
+    if (field is Err(message)) {
+      return Err(message)
+    }
+    // The last duplicate wins; an existing key keeps its place.
+    fields[key] = field.value
+  }
+  return Ok(Value.Record(fields))
 }
 
 // The name of a Value variant, for error messages.
@@ -307,6 +405,233 @@ function tuple4FromValue<A: Shape, B: Shape, C: Shape, D: Shape>(value: Value): 
   const fourth = Shape.fromValue<D>(items.value[3])
   if (fourth is Err(message)) {
     return Err(prefixPath("[3]", message))
+  }
+  return Ok(#[first.value, second.value, third.value, fourth.value])
+}
+
+function boolReadJSON(mutable reader: Reader): Result<bool, string> uses alloc {
+  return Reading.readBool(mutable reader)
+}
+
+function intReadJSON(mutable reader: Reader): Result<int, string> uses alloc {
+  return Reading.readInt(mutable reader)
+}
+
+function floatReadJSON(mutable reader: Reader): Result<f64, string> uses alloc {
+  return Reading.readFloat(mutable reader)
+}
+
+function stringReadJSON(mutable reader: Reader): Result<string, string> uses alloc {
+  return Reading.readString(mutable reader)
+}
+
+function charReadJSON(mutable reader: Reader): Result<char, string> uses alloc {
+  const kind = Reading.peekKind(mutable reader)
+  if (kind is Err(message)) {
+    return Err(message)
+  }
+  if (kind.value is Reading.Kind.Text) {
+    const text = Reading.readString(mutable reader)
+    if (text is Err(message)) {
+      return Err(message)
+    }
+    if (Str.charCount(text.value) == 1) {
+      return Ok(Str.charAt(text.value, 0))
+    }
+    return Err("expected one character, found Text of a different length")
+  }
+  return Err(`expected char, found ${Reading.kindName(kind.value)}`)
+}
+
+function arrayReadJSON<T: Shape>(mutable reader: Reader): Result<Array<T>, string> uses alloc {
+  const opened = Reading.beginList(mutable reader)
+  if (opened is Err(message)) {
+    return Err(message)
+  }
+  let out: Array<T> = []
+  let index = 0
+  while (true) {
+    const more = Reading.nextItem(mutable reader)
+    if (more is Err(message)) {
+      return Err(message)
+    }
+    if (!more.value) {
+      break
+    }
+    const decoded = Shape.readJSON<T>(mutable reader)
+    if (decoded is Err(message)) {
+      return Err(prefixPath(`[${Int.toString(index)}]`, message))
+    }
+    Arrays.push(mutable out, decoded.value)
+    index += 1
+  }
+  return Ok(out)
+}
+
+function mapReadJSON<V: Shape>(mutable reader: Reader): Result<Map<string, V>, string> uses alloc {
+  const opened = Reading.beginRecord(mutable reader)
+  if (opened is Err(message)) {
+    return Err(message)
+  }
+  let out: Map<string, V> = Map {}
+  while (true) {
+    const more = Reading.nextKey(mutable reader)
+    if (more is Err(message)) {
+      return Err(message)
+    }
+    if (!more.value) {
+      break
+    }
+    const key = Reading.copyKey(reader)
+    const decoded = Shape.readJSON<V>(mutable reader)
+    if (decoded is Err(message)) {
+      return Err(prefixPath(`.${key}`, message))
+    }
+    out[key] = decoded.value
+  }
+  return Ok(out)
+}
+
+function optionReadJSON<T: Shape>(mutable reader: Reader): Result<Option<T>, string> uses alloc {
+  const absent = Reading.readNull(mutable reader)
+  if (absent is Err(message)) {
+    return Err(message)
+  }
+  if (absent.value) {
+    return Ok(None)
+  }
+  const decoded = Shape.readJSON<T>(mutable reader)
+  if (decoded is Err(message)) {
+    return Err(message)
+  }
+  return Ok(Some(decoded.value))
+}
+
+function readTupleItem<T: Shape>(
+  mutable reader: Reader,
+  index: int,
+  count: int,
+): Result<T, string> uses alloc {
+  const more = Reading.nextItem(mutable reader)
+  if (more is Err(message)) {
+    return Err(message)
+  }
+  if (!more.value) {
+    return Err(`expected a List of ${Int.toString(count)} items, found ${Int.toString(index)}`)
+  }
+  const decoded = Shape.readJSON<T>(mutable reader)
+  if (decoded is Err(message)) {
+    return Err(prefixPath(`[${Int.toString(index)}]`, message))
+  }
+  return Ok(decoded.value)
+}
+
+function endTuple(mutable reader: Reader, count: int): Result<bool, string> uses alloc {
+  const more = Reading.nextItem(mutable reader)
+  if (more is Err(message)) {
+    return Err(message)
+  }
+  if (!more.value) {
+    return Ok(true)
+  }
+  // Count the items that are left, so the error says how long the list is.
+  let found = count
+  let following = true
+  while (following) {
+    const skipped = Reading.skipValue(mutable reader)
+    if (skipped is Err(message)) {
+      return Err(message)
+    }
+    found += 1
+    const next = Reading.nextItem(mutable reader)
+    if (next is Err(message)) {
+      return Err(message)
+    }
+    following = next.value
+  }
+  return Err(`expected a List of ${Int.toString(count)} items, found ${Int.toString(found)}`)
+}
+
+function tuple2ReadJSON<A: Shape, B: Shape>(mutable reader: Reader): Result<#[
+  A,
+  B,
+], string> uses alloc {
+  const started = Reading.beginList(mutable reader)
+  if (started is Err(message)) {
+    return Err(message)
+  }
+  const first = readTupleItem<A>(mutable reader, 0, 2)
+  if (first is Err(message)) {
+    return Err(message)
+  }
+  const second = readTupleItem<B>(mutable reader, 1, 2)
+  if (second is Err(message)) {
+    return Err(message)
+  }
+  const ended = endTuple(mutable reader, 2)
+  if (ended is Err(message)) {
+    return Err(message)
+  }
+  return Ok(#[first.value, second.value])
+}
+
+function tuple3ReadJSON<A: Shape, B: Shape, C: Shape>(mutable reader: Reader): Result<#[
+  A,
+  B,
+  C,
+], string> uses alloc {
+  const started = Reading.beginList(mutable reader)
+  if (started is Err(message)) {
+    return Err(message)
+  }
+  const first = readTupleItem<A>(mutable reader, 0, 3)
+  if (first is Err(message)) {
+    return Err(message)
+  }
+  const second = readTupleItem<B>(mutable reader, 1, 3)
+  if (second is Err(message)) {
+    return Err(message)
+  }
+  const third = readTupleItem<C>(mutable reader, 2, 3)
+  if (third is Err(message)) {
+    return Err(message)
+  }
+  const ended = endTuple(mutable reader, 3)
+  if (ended is Err(message)) {
+    return Err(message)
+  }
+  return Ok(#[first.value, second.value, third.value])
+}
+
+function tuple4ReadJSON<A: Shape, B: Shape, C: Shape, D: Shape>(mutable reader: Reader): Result<#[
+  A,
+  B,
+  C,
+  D,
+], string> uses alloc {
+  const started = Reading.beginList(mutable reader)
+  if (started is Err(message)) {
+    return Err(message)
+  }
+  const first = readTupleItem<A>(mutable reader, 0, 4)
+  if (first is Err(message)) {
+    return Err(message)
+  }
+  const second = readTupleItem<B>(mutable reader, 1, 4)
+  if (second is Err(message)) {
+    return Err(message)
+  }
+  const third = readTupleItem<C>(mutable reader, 2, 4)
+  if (third is Err(message)) {
+    return Err(message)
+  }
+  const fourth = readTupleItem<D>(mutable reader, 3, 4)
+  if (fourth is Err(message)) {
+    return Err(message)
+  }
+  const ended = endTuple(mutable reader, 4)
+  if (ended is Err(message)) {
+    return Err(message)
   }
   return Ok(#[first.value, second.value, third.value, fourth.value])
 }

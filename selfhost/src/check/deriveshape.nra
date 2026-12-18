@@ -22,6 +22,7 @@ import * as Ranges from "std/range"
 import * as Int from "std/int"
 import {
   File,
+  ImportDecl,
   Decl,
   Expr,
   FieldDecl,
@@ -36,6 +37,7 @@ import { Token, TokenKind, lex } from "narrac/syntax/lexer"
 
 const TO_VALUE_PREFIX = "__shapeToValue_"
 const FROM_VALUE_PREFIX = "__shapeFromValue_"
+const READ_JSON_PREFIX = "__shapeReadJSON_"
 
 // The name under which generated code sees the Shape trait of std/shape.
 export const HIDDEN_SHAPE = "__Shape"
@@ -46,6 +48,9 @@ export const HIDDEN_UNWRAP = "__unwrap"
 export function shapeFunctionName(functionName: string, typeName: string): string uses alloc {
   if (functionName == "toValue") {
     return `${TO_VALUE_PREFIX}${typeName}`
+  }
+  if (functionName == "readJSON") {
+    return `${READ_JSON_PREFIX}${typeName}`
   }
   return `${FROM_VALUE_PREFIX}${typeName}`
 }
@@ -60,6 +65,9 @@ export function derivedShapeType(functionName: string): string uses alloc {
   }
   if (Str.startsWith(functionName, FROM_VALUE_PREFIX)) {
     return Str.sliceFrom(functionName, Str.length(FROM_VALUE_PREFIX))
+  }
+  if (Str.startsWith(functionName, READ_JSON_PREFIX)) {
+    return Str.sliceFrom(functionName, Str.length(READ_JSON_PREFIX))
   }
   return ""
 }
@@ -96,6 +104,7 @@ export function addShapeDerives(
           const header = TypeHeader { name: structDecl.name, parameters: structDecl.typeParameters }
           writeStructToValue(mutable builder, header, structDecl.fields)
           writeStructFromValue(mutable builder, header, structDecl.fields)
+          writeStructReadJSON(mutable builder, header, structDecl.fields)
           if (!found) {
             derivePos = structDecl.pos
           }
@@ -113,6 +122,7 @@ export function addShapeDerives(
           const header = TypeHeader { name: enumDecl.name, parameters: enumDecl.typeParameters }
           writeEnumToValue(mutable builder, header, enumDecl.variants)
           writeEnumFromValue(mutable builder, header, enumDecl.variants)
+          writeEnumReadJSON(mutable builder, header, enumDecl.variants)
           if (!found) {
             derivePos = enumDecl.pos
           }
@@ -125,6 +135,7 @@ export function addShapeDerives(
           collectTypeNames(mutable typeNames, distinctDecl.base)
           writeDistinctToValue(mutable builder, distinctDecl.name)
           writeDistinctFromValue(mutable builder, distinctDecl)
+          writeDistinctReadJSON(mutable builder, distinctDecl)
           if (!found) {
             derivePos = distinctDecl.pos
           }
@@ -151,7 +162,10 @@ export function addShapeDerives(
     `import { Shape as ${HIDDEN_SHAPE}, Value as __Value } from "std/shape"\n`,
   )
   Str.append(mutable text, "import * as __ShapeText from \"std/string\"\n")
+  Str.append(mutable text, "import * as __ShapeJSON from \"std/internal/json\"\n")
   Str.append(mutable text, Str.build(builder))
+  // The hidden alias of Value appears in type arguments, where the parser needs to know it is a type.
+  Arrays.push(mutable typeNames, "__Value")
   const generated = parseWithTypes(Str.build(text), parsed.nextId, typeNames)
   if (generated is Err(diagnostic)) {
     return Err(Diagnostic {
@@ -162,7 +176,7 @@ export function addShapeDerives(
   }
   let imports = copy(parsed.file.imports)
   for (const importDecl of Arrays.values(generated.value.file.imports)) {
-    Arrays.push(mutable imports, importDecl)
+    Arrays.push(mutable imports, ImportDecl { ...importDecl, generated: true })
   }
   let declarations = copy(parsed.file.declarations)
   for (const declaration of Arrays.values(generated.value.file.declarations)) {
@@ -642,6 +656,242 @@ function writeEnumFromValue(
   )
   writeLine(mutable builder, 1, "}")
   writeLine(mutable builder, 1, "return Err(`expected Record, found \${__shapeKind(__value)}`)")
+  writeLine(mutable builder, 0, "}")
+}
+
+function writeReadLoop(
+  mutable builder: StringBuilder,
+  depth: int,
+  fields: Array<FieldDecl>,
+) uses alloc {
+  for (const index of Ranges.between(0, Arrays.length(fields))) {
+    const type = fieldTypeText(fields[index].type)
+    writeLine(mutable builder, depth, `let __slot${Int.toString(index)}: Option<${type}> = None`)
+  }
+  writeLine(mutable builder, depth, "while (true) {")
+  writeLine(mutable builder, depth + 1, "const __more = __ShapeJSON.nextKey(mutable __reader)")
+  writeLine(mutable builder, depth + 1, "if (__more is Err(__message)) {")
+  writeLine(mutable builder, depth + 2, "return Err(__message)")
+  writeLine(mutable builder, depth + 1, "}")
+  writeLine(mutable builder, depth + 1, "if (!__more.value) {")
+  writeLine(mutable builder, depth + 2, "break")
+  writeLine(mutable builder, depth + 1, "}")
+  let opener = "if"
+  for (const index of Ranges.between(0, Arrays.length(fields))) {
+    const field = fields[index]
+    const number = Int.toString(index)
+    writeLine(
+      mutable builder,
+      depth + 1,
+      `${opener} (__ShapeJSON.isKey(__reader, "${field.name}")) {`,
+    )
+    writeLine(
+      mutable builder,
+      depth + 2,
+      `const __read${number} = ${HIDDEN_SHAPE}.readJSON<${fieldTypeText(field.type)}>(mutable __reader)`,
+    )
+    writeDecodeError(mutable builder, depth + 2, `__read${number}`, field.name)
+    writeLine(mutable builder, depth + 2, `__slot${number} = Some(__read${number}.value)`)
+    opener = "} else if"
+  }
+  if (Arrays.length(fields) > 0) {
+    writeLine(mutable builder, depth + 1, "} else {")
+    writeSkipValue(mutable builder, depth + 2)
+    writeLine(mutable builder, depth + 1, "}")
+  } else {
+    writeSkipValue(mutable builder, depth + 1)
+  }
+  writeLine(mutable builder, depth, "}")
+  for (const index of Ranges.between(0, Arrays.length(fields))) {
+    const field = fields[index]
+    if (isRequired(field)) {
+      const number = Int.toString(index)
+      writeLine(mutable builder, depth, `if (__slot${number} is None) {`)
+      writeLine(mutable builder, depth + 1, `return Err(".${field.name}: missing field")`)
+      writeLine(mutable builder, depth, "}")
+    }
+  }
+}
+
+function writeSkipValue(mutable builder: StringBuilder, depth: int) uses alloc {
+  writeLine(mutable builder, depth, "const __skipped = __ShapeJSON.skipValue(mutable __reader)")
+  writeLine(mutable builder, depth, "if (__skipped is Err(__message)) {")
+  writeLine(mutable builder, depth + 1, "return Err(__message)")
+  writeLine(mutable builder, depth, "}")
+}
+
+function writeReadOpen(mutable builder: StringBuilder, depth: int) uses alloc {
+  writeLine(mutable builder, depth, "const __opened = __ShapeJSON.beginRecord(mutable __reader)")
+  writeLine(mutable builder, depth, "if (__opened is Err(__message)) {")
+  writeLine(mutable builder, depth + 1, "return Err(__message)")
+  writeLine(mutable builder, depth, "}")
+}
+
+function writeStructReadJSON(
+  mutable builder: StringBuilder,
+  header: TypeHeader,
+  fields: Array<FieldDecl>,
+) uses alloc {
+  const name = shapeFunctionName("readJSON", header.name)
+  const type = typeText(header)
+  Str.append(mutable builder, "\n")
+  writeLine(
+    mutable builder,
+    0,
+    `function ${name}${boundsText(header)}(mutable __reader: __ShapeJSON.JSONReader): Result<${type}, string> uses alloc {`,
+  )
+  writeReadOpen(mutable builder, 1)
+  writeReadLoop(mutable builder, 1, fields)
+  let parts: Array<string> = []
+  let optional = false
+  for (const index of Ranges.between(0, Arrays.length(fields))) {
+    const field = fields[index]
+    if (isRequired(field)) {
+      Arrays.push(mutable parts, `${field.name}: __slot${Int.toString(index)}.value`)
+    } else {
+      optional = true
+      if (field.default is None) {
+        Arrays.push(mutable parts, `${field.name}: None`)
+      }
+    }
+  }
+  let binding = "const"
+  if (optional) {
+    binding = "let"
+  }
+  writeLine(mutable builder, 1, `${binding} __result = ${type} { ${Str.join(parts, ", ")} }`)
+  for (const index of Ranges.between(0, Arrays.length(fields))) {
+    const field = fields[index]
+    if (!isRequired(field)) {
+      const number = Int.toString(index)
+      writeLine(mutable builder, 1, `if (__slot${number} is Some(__present${number})) {`)
+      writeLine(mutable builder, 2, `__result.${field.name} = __present${number}`)
+      writeLine(mutable builder, 1, "}")
+    }
+  }
+  writeLine(mutable builder, 1, "return Ok(__result)")
+  writeLine(mutable builder, 0, "}")
+}
+
+function writeEnumReadJSON(
+  mutable builder: StringBuilder,
+  header: TypeHeader,
+  variants: Array<VariantDecl>,
+) uses alloc {
+  const name = shapeFunctionName("readJSON", header.name)
+  const type = typeText(header)
+  Str.append(mutable builder, "\n")
+  writeLine(
+    mutable builder,
+    0,
+    `function ${name}${boundsText(header)}(mutable __reader: __ShapeJSON.JSONReader): Result<${type}, string> uses alloc {`,
+  )
+  // A "type" key that comes first and holds Text is streamed; any other object is read as a Value.
+  writeLine(mutable builder, 1, "const __start = __ShapeJSON.readPosition(__reader)")
+  writeLine(mutable builder, 1, "const __startDepth = __ShapeJSON.readDepth(__reader)")
+  writeReadOpen(mutable builder, 1)
+  writeLine(mutable builder, 1, "const __first = __ShapeJSON.nextKey(mutable __reader)")
+  writeLine(mutable builder, 1, "if (__first is Err(__message)) {")
+  writeLine(mutable builder, 2, "return Err(__message)")
+  writeLine(mutable builder, 1, "}")
+  writeLine(mutable builder, 1, "let __tag = \"\"")
+  writeLine(mutable builder, 1, "let __tagged = false")
+  writeLine(mutable builder, 1, "if (__first.value && __ShapeJSON.isKey(__reader, \"type\")) {")
+  writeLine(mutable builder, 2, "const __kind = __ShapeJSON.peekKind(mutable __reader)")
+  writeLine(mutable builder, 2, "if (__kind is Err(__message)) {")
+  writeLine(mutable builder, 3, "return Err(__message)")
+  writeLine(mutable builder, 2, "}")
+  writeLine(mutable builder, 2, "if (__kind.value is __ShapeJSON.Kind.Text) {")
+  writeLine(mutable builder, 3, "const __read = __ShapeJSON.readString(mutable __reader)")
+  writeLine(mutable builder, 3, "if (__read is Err(__message)) {")
+  writeLine(mutable builder, 4, "return Err(__message)")
+  writeLine(mutable builder, 3, "}")
+  writeLine(mutable builder, 3, "__tag = __read.value")
+  writeLine(mutable builder, 3, "__tagged = true")
+  writeLine(mutable builder, 2, "}")
+  writeLine(mutable builder, 1, "}")
+  writeLine(mutable builder, 1, "if (!__tagged) {")
+  writeLine(mutable builder, 2, "__ShapeJSON.rewind(mutable __reader, __start, __startDepth)")
+  writeLine(
+    mutable builder,
+    2,
+    `const __whole = ${HIDDEN_SHAPE}.readJSON<__Value>(mutable __reader)`,
+  )
+  writeLine(mutable builder, 2, "if (__whole is Err(__message)) {")
+  writeLine(mutable builder, 3, "return Err(__message)")
+  writeLine(mutable builder, 2, "}")
+  writeLine(mutable builder, 2, `return ${HIDDEN_SHAPE}.fromValue<${type}>(__whole.value)`)
+  writeLine(mutable builder, 1, "}")
+  for (const variant of Arrays.values(variants)) {
+    writeLine(mutable builder, 1, `if (__tag == "${variant.name}") {`)
+    writeReadLoop(mutable builder, 2, variant.fields)
+    let arguments: Array<string> = []
+    for (const index of Ranges.between(0, Arrays.length(variant.fields))) {
+      const field = variant.fields[index]
+      const number = Int.toString(index)
+      if (isRequired(field)) {
+        Arrays.push(mutable arguments, `__slot${number}.value`)
+      } else {
+        writeLine(
+          mutable builder,
+          2,
+          `let __argument${number}: ${fieldTypeText(field.type)} = None`,
+        )
+        writeLine(mutable builder, 2, `if (__slot${number} is Some(__present${number})) {`)
+        writeLine(mutable builder, 3, `__argument${number} = __present${number}`)
+        writeLine(mutable builder, 2, "}")
+        Arrays.push(mutable arguments, `__argument${number}`)
+      }
+    }
+    let construct = `${header.name}.${variant.name}`
+    if (Arrays.length(arguments) > 0) {
+      construct = `${construct}(${Str.join(arguments, ", ")})`
+    }
+    writeLine(mutable builder, 2, `return Ok(${construct})`)
+    writeLine(mutable builder, 1, "}")
+  }
+  writeLine(
+    mutable builder,
+    1,
+    `return Err(\`.type: ${header.name} has no constructor "\${__tag}"\`)`,
+  )
+  writeLine(mutable builder, 0, "}")
+}
+
+function writeDistinctReadJSON(
+  mutable builder: StringBuilder,
+  distinctDecl: DistinctDecl,
+) uses alloc {
+  const typeName = distinctDecl.name
+  const name = shapeFunctionName("readJSON", typeName)
+  Str.append(mutable builder, "\n")
+  writeLine(
+    mutable builder,
+    0,
+    `function ${name}(mutable __reader: __ShapeJSON.JSONReader): Result<${typeName}, string> uses alloc {`,
+  )
+  writeLine(
+    mutable builder,
+    1,
+    `const __base = ${HIDDEN_SHAPE}.readJSON<${fieldTypeText(distinctDecl.base)}>(mutable __reader)`,
+  )
+  writeLine(mutable builder, 1, "if (__base is Err(__message)) {")
+  writeLine(mutable builder, 2, "return Err(__message)")
+  writeLine(mutable builder, 1, "}")
+  if (Arrays.length(distinctDecl.refinement) == 0) {
+    writeLine(mutable builder, 1, `return Ok(${typeName}.from(__base.value))`)
+    writeLine(mutable builder, 0, "}")
+    return
+  }
+  const items = escapeTemplateText(writeRefinementItems(distinctDecl.refinement))
+  writeLine(mutable builder, 1, `if (${typeName}.check(__base.value) is Some(__checked)) {`)
+  writeLine(mutable builder, 2, "return Ok(__checked)")
+  writeLine(mutable builder, 1, "}")
+  writeLine(
+    mutable builder,
+    1,
+    `return Err(\`\${Show.show(__base.value)} does not satisfy ${typeName} (${items})\`)`,
+  )
   writeLine(mutable builder, 0, "}")
 }
 

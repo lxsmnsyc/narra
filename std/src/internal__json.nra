@@ -1,0 +1,731 @@
+// std/internal/json: the pull scanner of std/json (RFC 8259). A JSONReader walks the text once;
+// std/shape and the code written by `derives Shape` ask it for the next value, so a decode builds
+// the target type directly. Errors read `<line>:<column>: <reason>`.
+
+import * as Str from "std/string"
+import * as Int from "std/int"
+import * as Char from "std/char"
+import * as Float from "std/float"
+import * as FloatText from "std/internal/float"
+
+// Containers nested deeper than this are an error, so the recursion is bounded.
+export const MAX_DEPTH = 512
+
+export enum Kind {
+  Null
+  Bool
+  Int
+  Float
+  Text
+  List
+  Record
+}
+
+export opaque struct JSONReader {
+  text: string
+  length: int
+  position: int
+  depth: int
+  keyStart: int = 0
+  keyEnd: int = 0
+  keyText: string = ""
+  keyEscaped: bool = false
+  numberStart: int = -1
+  numberEnd: int = 0
+  numberIsInt: bool = false
+  numberInt: int = 0
+  numberFloat: f64 = 0.0
+}
+
+export function create(text: string): JSONReader {
+  return JSONReader { text, length: Str.length(text), position: 0, depth: 0 }
+}
+
+export function kindName(kind: Kind): string {
+  return match (kind) {
+    Kind.Null => "Null"
+    Kind.Bool => "Bool"
+    Kind.Int => "Int"
+    Kind.Float => "Float"
+    Kind.Text => "Text"
+    Kind.List => "List"
+    Kind.Record => "Record"
+  }
+}
+
+export function readPosition(reader: JSONReader): int {
+  return reader.position
+}
+
+export function readDepth(reader: JSONReader): int {
+  return reader.depth
+}
+
+export function rewind(mutable reader: JSONReader, position: int, depth: int) {
+  reader.position = position
+  reader.depth = depth
+}
+
+function fail<T>(reader: JSONReader, position: int, reason: string): Result<T, string> uses alloc {
+  let line = 1
+  let column = 1
+  let index = 0
+  while (index < position && index < reader.length) {
+    const byte = Str.byteAt(reader.text, index)
+    if (byte == 10) {
+      line += 1
+      column = 1
+    } else if (byte < 128 || byte >= 192) {
+      column += 1
+    }
+    index += 1
+  }
+  if (position >= reader.length) {
+    return Err(`${Int.toString(line)}:${Int.toString(column)}: unexpected end of input`)
+  }
+  return Err(`${Int.toString(line)}:${Int.toString(column)}: ${reason}`)
+}
+
+function cutText(text: string, start: int, end: int): string uses alloc {
+  if (Str.slice(text, start, end) is Some(piece)) {
+    return piece
+  }
+  panic("cutText: the range is outside the text")
+}
+
+function skipSpace(mutable reader: JSONReader) {
+  while (reader.position < reader.length) {
+    const byte = Str.byteAt(reader.text, reader.position)
+    if (byte != 32 && byte != 9 && byte != 10 && byte != 13) {
+      return
+    }
+    reader.position += 1
+  }
+}
+
+function matchesWord(reader: JSONReader, word: string): bool {
+  const count = Str.length(word)
+  if (reader.position + count > reader.length) {
+    return false
+  }
+  let index = 0
+  while (index < count) {
+    if (Str.byteAt(reader.text, reader.position + index) != Str.byteAt(word, index)) {
+      return false
+    }
+    index += 1
+  }
+  return true
+}
+
+function isDigit(byte: int): bool {
+  return byte >= 48 && byte <= 57
+}
+
+function skipDigits(mutable reader: JSONReader): int {
+  let count = 0
+  while (reader.position < reader.length && isDigit(Str.byteAt(reader.text, reader.position))) {
+    reader.position += 1
+    count += 1
+  }
+  return count
+}
+
+function classifyNumber(mutable reader: JSONReader): Result<Kind, string> uses alloc {
+  if (reader.numberStart == reader.position) {
+    if (reader.numberIsInt) {
+      return Ok(Kind.Int)
+    }
+    return Ok(Kind.Float)
+  }
+  const start = reader.position
+  let isFloat = false
+  let negative = false
+  if (Str.byteAt(reader.text, reader.position) == 45) {
+    negative = true
+    reader.position += 1
+  }
+  if (reader.position < reader.length && Str.byteAt(reader.text, reader.position) == 48) {
+    reader.position += 1
+  } else if (skipDigits(mutable reader) == 0) {
+    return fail(reader, reader.position, "invalid number")
+  }
+  if (reader.position < reader.length && Str.byteAt(reader.text, reader.position) == 46) {
+    isFloat = true
+    reader.position += 1
+    if (skipDigits(mutable reader) == 0) {
+      return fail(reader, reader.position, "invalid number")
+    }
+  }
+  if (reader.position < reader.length) {
+    const marker = Str.byteAt(reader.text, reader.position)
+    if (marker == 101 || marker == 69) {
+      isFloat = true
+      reader.position += 1
+      if (reader.position < reader.length) {
+        const sign = Str.byteAt(reader.text, reader.position)
+        if (sign == 43 || sign == 45) {
+          reader.position += 1
+        }
+      }
+      if (skipDigits(mutable reader) == 0) {
+        return fail(reader, reader.position, "invalid number")
+      }
+    }
+  }
+  const end = reader.position
+  reader.position = start
+  if (!isFloat) {
+    let first = start
+    if (negative) {
+      first += 1
+    }
+    let whole = 0
+    let fits = true
+    if (end - first <= 18) {
+      let index = first
+      while (index < end) {
+        whole = whole * 10 + (Str.byteAt(reader.text, index) - 48)
+        index += 1
+      }
+      if (negative) {
+        whole = 0 - whole
+      }
+    } else if (Int.parse(cutText(reader.text, start, end), 10) is Ok(number)) {
+      whole = number
+    } else {
+      fits = false
+    }
+    if (fits && (whole != 0 || !negative)) {
+      reader.numberStart = start
+      reader.numberEnd = end
+      reader.numberIsInt = true
+      reader.numberInt = whole
+      return Ok(Kind.Int)
+    }
+  }
+  const parsed = FloatText.parse(cutText(reader.text, start, end))
+  // A number too large for a Float has no JSON text to write back, so it is an error like in Float.parse.
+  if (parsed - parsed != 0.0) {
+    return fail(reader, start, "number does not fit in 64 bits")
+  }
+  reader.numberStart = start
+  reader.numberEnd = end
+  reader.numberIsInt = false
+  reader.numberFloat = parsed
+  return Ok(Kind.Float)
+}
+
+export function peekKind(mutable reader: JSONReader): Result<Kind, string> uses alloc {
+  skipSpace(mutable reader)
+  if (reader.position >= reader.length) {
+    return fail(reader, reader.position, "expected a value")
+  }
+  const byte = Str.byteAt(reader.text, reader.position)
+  if (byte == 123) {
+    return Ok(Kind.Record)
+  }
+  if (byte == 91) {
+    return Ok(Kind.List)
+  }
+  if (byte == 34) {
+    return Ok(Kind.Text)
+  }
+  if (byte == 45 || isDigit(byte)) {
+    return classifyNumber(mutable reader)
+  }
+  if (matchesWord(reader, "true") || matchesWord(reader, "false")) {
+    return Ok(Kind.Bool)
+  }
+  if (matchesWord(reader, "null")) {
+    return Ok(Kind.Null)
+  }
+  return fail(reader, reader.position, "expected a value")
+}
+
+function describeMismatch(expected: string, kind: Kind): string uses alloc {
+  return `expected ${expected}, found ${kindName(kind)}`
+}
+
+export function readNull(mutable reader: JSONReader): Result<bool, string> uses alloc {
+  const kind = peekKind(mutable reader)
+  if (kind is Err(message)) {
+    return Err(message)
+  }
+  if (kind.value is Kind.Null) {
+    reader.position += 4
+    return Ok(true)
+  }
+  return Ok(false)
+}
+
+export function readBool(mutable reader: JSONReader): Result<bool, string> uses alloc {
+  const kind = peekKind(mutable reader)
+  if (kind is Err(message)) {
+    return Err(message)
+  }
+  if (kind.value is Kind.Bool) {
+    if (Str.byteAt(reader.text, reader.position) == 116) {
+      reader.position += 4
+      return Ok(true)
+    }
+    reader.position += 5
+    return Ok(false)
+  }
+  return Err(describeMismatch("bool", kind.value))
+}
+
+export function readInt(mutable reader: JSONReader): Result<int, string> uses alloc {
+  const kind = peekKind(mutable reader)
+  if (kind is Err(message)) {
+    return Err(message)
+  }
+  if (kind.value is Kind.Int) {
+    reader.position = reader.numberEnd
+    return Ok(reader.numberInt)
+  }
+  return Err(describeMismatch("int", kind.value))
+}
+
+export function readFloat(mutable reader: JSONReader): Result<f64, string> uses alloc {
+  const kind = peekKind(mutable reader)
+  if (kind is Err(message)) {
+    return Err(message)
+  }
+  if (kind.value is Kind.Float) {
+    reader.position = reader.numberEnd
+    return Ok(reader.numberFloat)
+  }
+  if (kind.value is Kind.Int) {
+    reader.position = reader.numberEnd
+    return Ok(Float.fromInt(reader.numberInt))
+  }
+  return Err(describeMismatch("f64", kind.value))
+}
+
+export function readString(mutable reader: JSONReader): Result<string, string> uses alloc {
+  const kind = peekKind(mutable reader)
+  if (kind is Err(message)) {
+    return Err(message)
+  }
+  if (kind.value is Kind.Text) {
+    return scanString(mutable reader)
+  }
+  return Err(describeMismatch("string", kind.value))
+}
+
+function scanString(mutable reader: JSONReader): Result<string, string> uses alloc {
+  reader.position += 1
+  const start = reader.position
+  while (true) {
+    if (reader.position >= reader.length) {
+      return fail(reader, reader.position, "")
+    }
+    const byte = Str.byteAt(reader.text, reader.position)
+    if (byte == 34) {
+      const text = cutText(reader.text, start, reader.position)
+      reader.position += 1
+      return Ok(text)
+    }
+    if (byte < 32) {
+      return fail(reader, reader.position, "control character in string")
+    }
+    if (byte == 92) {
+      return scanEscapedString(mutable reader, start)
+    }
+    reader.position += 1
+  }
+}
+
+function readHexDigit(byte: int): int {
+  if (byte >= 48 && byte <= 57) {
+    return byte - 48
+  }
+  if (byte >= 97 && byte <= 102) {
+    return byte - 87
+  }
+  if (byte >= 65 && byte <= 70) {
+    return byte - 55
+  }
+  return -1
+}
+
+function readHex4(mutable reader: JSONReader): Result<int, string> uses alloc {
+  let code = 0
+  let count = 0
+  while (count < 4) {
+    if (reader.position >= reader.length) {
+      return fail(reader, reader.position, "")
+    }
+    const digit = readHexDigit(Str.byteAt(reader.text, reader.position))
+    if (digit < 0) {
+      return fail(reader, reader.position, "invalid \\u escape")
+    }
+    code = code * 16 + digit
+    reader.position += 1
+    count += 1
+  }
+  return Ok(code)
+}
+
+function scanEscapedString(
+  mutable reader: JSONReader,
+  start: int,
+): Result<string, string> uses alloc {
+  let builder = Str.builder()
+  let runStart = start
+  while (true) {
+    if (reader.position >= reader.length) {
+      return fail(reader, reader.position, "")
+    }
+    const byte = Str.byteAt(reader.text, reader.position)
+    if (byte == 34) {
+      Str.append(mutable builder, cutText(reader.text, runStart, reader.position))
+      reader.position += 1
+      return Ok(Str.build(builder))
+    }
+    if (byte < 32) {
+      return fail(reader, reader.position, "control character in string")
+    }
+    if (byte != 92) {
+      reader.position += 1
+      continue
+    }
+    Str.append(mutable builder, cutText(reader.text, runStart, reader.position))
+    reader.position += 1
+    if (reader.position >= reader.length) {
+      return fail(reader, reader.position, "")
+    }
+    const escape = Str.byteAt(reader.text, reader.position)
+    const escapeAt = reader.position - 1
+    reader.position += 1
+    if (escape == 117) {
+      const unit = readHex4(mutable reader)
+      if (unit is Err(message)) {
+        return Err(message)
+      }
+      const code = readCodePoint(mutable reader, unit.value, escapeAt)
+      if (code is Err(message)) {
+        return Err(message)
+      }
+      if (Char.fromCode(code.value) is Some(character)) {
+        Str.appendChar(mutable builder, character)
+      }
+    } else {
+      const simple = findEscapeText(escape)
+      if (simple == "") {
+        return fail(reader, escapeAt, "invalid escape")
+      }
+      Str.append(mutable builder, simple)
+    }
+    runStart = reader.position
+  }
+}
+
+function findEscapeText(letter: int): string uses alloc {
+  if (letter == 34) {
+    return "\""
+  }
+  if (letter == 92) {
+    return "\\"
+  }
+  if (letter == 47) {
+    return "/"
+  }
+  if (letter == 98) {
+    return makeControlText(8)
+  }
+  if (letter == 102) {
+    return makeControlText(12)
+  }
+  if (letter == 110) {
+    return "\n"
+  }
+  if (letter == 114) {
+    return "\r"
+  }
+  if (letter == 116) {
+    return "\t"
+  }
+  return ""
+}
+
+function makeControlText(code: int): string uses alloc {
+  if (Char.fromCode(code) is Some(character)) {
+    return Str.fromChar(character)
+  }
+  return ""
+}
+
+function readCodePoint(
+  mutable reader: JSONReader,
+  unit: int,
+  escapeAt: int,
+): Result<int, string> uses alloc {
+  if (unit >= 56320 && unit <= 57343) {
+    return fail(reader, escapeAt, "lone surrogate")
+  }
+  if (unit < 55296 || unit > 56319) {
+    return Ok(unit)
+  }
+  // A high surrogate needs \u and a low surrogate right after it.
+  if (!matchesWord(reader, "\\u")) {
+    return fail(reader, escapeAt, "lone surrogate")
+  }
+  reader.position += 2
+  const low = readHex4(mutable reader)
+  if (low is Err(message)) {
+    return Err(message)
+  }
+  if (low.value < 56320 || low.value > 57343) {
+    return fail(reader, escapeAt, "lone surrogate")
+  }
+  return Ok(65536 + (unit - 55296) * 1024 + (low.value - 56320))
+}
+
+function skipString(mutable reader: JSONReader): Result<bool, string> uses alloc {
+  reader.position += 1
+  const start = reader.position
+  while (true) {
+    if (reader.position >= reader.length) {
+      return fail(reader, reader.position, "")
+    }
+    const byte = Str.byteAt(reader.text, reader.position)
+    if (byte == 34) {
+      reader.position += 1
+      return Ok(true)
+    }
+    if (byte < 32) {
+      return fail(reader, reader.position, "control character in string")
+    }
+    if (byte == 92) {
+      const rest = scanEscapedString(mutable reader, start)
+      if (rest is Err(message)) {
+        return Err(message)
+      }
+      return Ok(true)
+    }
+    reader.position += 1
+  }
+}
+
+function scanKey(mutable reader: JSONReader): Result<bool, string> uses alloc {
+  reader.position += 1
+  const start = reader.position
+  while (true) {
+    if (reader.position >= reader.length) {
+      return fail(reader, reader.position, "")
+    }
+    const byte = Str.byteAt(reader.text, reader.position)
+    if (byte == 34) {
+      reader.keyStart = start
+      reader.keyEnd = reader.position
+      reader.keyEscaped = false
+      reader.position += 1
+      return Ok(true)
+    }
+    if (byte < 32) {
+      return fail(reader, reader.position, "control character in string")
+    }
+    if (byte == 92) {
+      const text = scanEscapedString(mutable reader, start)
+      if (text is Err(message)) {
+        return Err(message)
+      }
+      reader.keyText = text.value
+      reader.keyEscaped = true
+      return Ok(true)
+    }
+    reader.position += 1
+  }
+}
+
+export function isKey(reader: JSONReader, name: string): bool {
+  if (reader.keyEscaped) {
+    return reader.keyText == name
+  }
+  const count = Str.length(name)
+  if (reader.keyEnd - reader.keyStart != count) {
+    return false
+  }
+  let index = 0
+  while (index < count) {
+    if (Str.byteAt(reader.text, reader.keyStart + index) != Str.byteAt(name, index)) {
+      return false
+    }
+    index += 1
+  }
+  return true
+}
+
+export function copyKey(reader: JSONReader): string uses alloc {
+  if (reader.keyEscaped) {
+    return reader.keyText
+  }
+  return cutText(reader.text, reader.keyStart, reader.keyEnd)
+}
+
+export function beginRecord(mutable reader: JSONReader): Result<bool, string> uses alloc {
+  const kind = peekKind(mutable reader)
+  if (kind is Err(message)) {
+    return Err(message)
+  }
+  if (!(kind.value is Kind.Record)) {
+    return Err(describeMismatch("Record", kind.value))
+  }
+  if (reader.depth + 1 > MAX_DEPTH) {
+    return fail(reader, reader.position, "nesting is deeper than 512")
+  }
+  reader.position += 1
+  reader.depth += 1
+  return Ok(true)
+}
+
+export function nextKey(mutable reader: JSONReader): Result<bool, string> uses alloc {
+  // A record just opened has its brace right before the position.
+  const first = reader.position > 0 && Str.byteAt(reader.text, reader.position - 1) == 123
+  skipSpace(mutable reader)
+  if (first) {
+    if (reader.position < reader.length && Str.byteAt(reader.text, reader.position) == 125) {
+      reader.position += 1
+      reader.depth -= 1
+      return Ok(false)
+    }
+  } else {
+    if (reader.position >= reader.length) {
+      return fail(reader, reader.position, "expected , or }")
+    }
+    const separator = Str.byteAt(reader.text, reader.position)
+    if (separator == 125) {
+      reader.position += 1
+      reader.depth -= 1
+      return Ok(false)
+    }
+    if (separator != 44) {
+      return fail(reader, reader.position, "expected , or }")
+    }
+    reader.position += 1
+    skipSpace(mutable reader)
+  }
+  if (reader.position >= reader.length || Str.byteAt(reader.text, reader.position) != 34) {
+    return fail(reader, reader.position, "expected a string key")
+  }
+  const key = scanKey(mutable reader)
+  if (key is Err(message)) {
+    return Err(message)
+  }
+  skipSpace(mutable reader)
+  if (reader.position >= reader.length || Str.byteAt(reader.text, reader.position) != 58) {
+    return fail(reader, reader.position, "expected :")
+  }
+  reader.position += 1
+  return Ok(true)
+}
+
+export function beginList(mutable reader: JSONReader): Result<bool, string> uses alloc {
+  const kind = peekKind(mutable reader)
+  if (kind is Err(message)) {
+    return Err(message)
+  }
+  if (!(kind.value is Kind.List)) {
+    return Err(describeMismatch("List", kind.value))
+  }
+  if (reader.depth + 1 > MAX_DEPTH) {
+    return fail(reader, reader.position, "nesting is deeper than 512")
+  }
+  reader.position += 1
+  reader.depth += 1
+  return Ok(true)
+}
+
+export function nextItem(mutable reader: JSONReader): Result<bool, string> uses alloc {
+  const first = reader.position > 0 && Str.byteAt(reader.text, reader.position - 1) == 91
+  skipSpace(mutable reader)
+  if (first) {
+    if (reader.position < reader.length && Str.byteAt(reader.text, reader.position) == 93) {
+      reader.position += 1
+      reader.depth -= 1
+      return Ok(false)
+    }
+    return Ok(true)
+  }
+  if (reader.position >= reader.length) {
+    return fail(reader, reader.position, "expected , or ]")
+  }
+  const separator = Str.byteAt(reader.text, reader.position)
+  if (separator == 93) {
+    reader.position += 1
+    reader.depth -= 1
+    return Ok(false)
+  }
+  if (separator != 44) {
+    return fail(reader, reader.position, "expected , or ]")
+  }
+  reader.position += 1
+  return Ok(true)
+}
+
+export function skipValue(mutable reader: JSONReader): Result<bool, string> uses alloc {
+  const kind = peekKind(mutable reader)
+  if (kind is Err(message)) {
+    return Err(message)
+  }
+  if (kind.value is Kind.Null) {
+    reader.position += 4
+  } else if (kind.value is Kind.Bool) {
+    if (Str.byteAt(reader.text, reader.position) == 116) {
+      reader.position += 4
+    } else {
+      reader.position += 5
+    }
+  } else if (kind.value is Kind.Int || kind.value is Kind.Float) {
+    reader.position = reader.numberEnd
+  } else if (kind.value is Kind.Text) {
+    return skipString(mutable reader)
+  } else if (kind.value is Kind.List) {
+    const opened = beginList(mutable reader)
+    if (opened is Err(message)) {
+      return Err(message)
+    }
+    while (true) {
+      const more = nextItem(mutable reader)
+      if (more is Err(message)) {
+        return Err(message)
+      }
+      if (!more.value) {
+        break
+      }
+      const skipped = skipValue(mutable reader)
+      if (skipped is Err(message)) {
+        return Err(message)
+      }
+    }
+  } else {
+    const opened = beginRecord(mutable reader)
+    if (opened is Err(message)) {
+      return Err(message)
+    }
+    while (true) {
+      const more = nextKey(mutable reader)
+      if (more is Err(message)) {
+        return Err(message)
+      }
+      if (!more.value) {
+        break
+      }
+      const skipped = skipValue(mutable reader)
+      if (skipped is Err(message)) {
+        return Err(message)
+      }
+    }
+  }
+  return Ok(true)
+}
+
+export function finish(mutable reader: JSONReader): Result<bool, string> uses alloc {
+  skipSpace(mutable reader)
+  if (reader.position < reader.length) {
+    return fail(reader, reader.position, "unexpected character after the value")
+  }
+  return Ok(true)
+}

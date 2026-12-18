@@ -1319,7 +1319,7 @@ Decision (spike contract-logic-design; maintainer, 2026-11-12). Facts about one 
 - **The facts are the same.** A caller narrows by each line in turn (`seedPatternFacts` intersects them), and each alternative joins to its hull. So the two lines give `0 <= n <= 63` exactly as `&&` would. Checked with the batch-11 compiler: a result of `digit(byte)` with the two lines is a valid shift count (`1 << count`). Each `return` is proven against every line, so each value meets both bounds.
 - **The one difference.** With two alternatives that bound the same place, lines are weaker on the return side. `ensures Some(>= 0) | Some(>= 100)` with `ensures Some(< 10) | Some(< 110)` accepts `return Some(50)`, which `Some(>= 0 && < 10) | Some(>= 100 && < 110)` would reject. A plain integer result has the same gap (`ensures >= 0 | >= 100`). Callers learn `0 <= n < 110` either way.
 - **Count.** 24 functions return an `Option` or `Result` of an integer. 2 have a result bounded on both ends by constants, `readHex4` (`0` to `65535`) and `readCodePoint` (`0` to `1114111`) in `std/src/json.nra`, and two lines describe both.
-- **Rejected: `&&` in patterns.** A new `Pattern` variant legal only in `ensures`, with a case in every pattern switch (checker, matrix, emitter, `fmt`, `astdump`, `idcheck`, `trivia`, `querysites`, `typesdump`), for no fact a caller does not already get.
+- **Rejected: `&&` in patterns.** A new `Pattern` variant legal only in `ensures`, with a case in every pattern switch (checker, matrix, emitter, `fmt`, `ast/dump`, `ast/ids`, `trivia`, `query/sites`, `typesdump`), for no fact a caller does not already get.
 - **Rejected: a range pattern (`0..64`).** Narra has no range syntax. Ranges are `Ranges.between(0, 64)`, a call.
 
 - **Out of scope (maintainer, 2026-11-11).** Field paths and floats in conditions and facts: bind the field to a local first.
@@ -1359,7 +1359,7 @@ Decision (spike destructuring-design; maintainer, 2026-11-12): build array patte
 - **Rejected: `const [a, b] = items` on an `Array` with a length panic.** A new panic site against D92.
 - **Rejected: only `..._` in the first build.** It avoids the hidden copy, but the 15 tail loops are the shape of `[first, ...rest]`, and the copy has the same cost as a slice, which D60 already accepts (maintainer).
 - **Prior art.** TypeScript array destructuring and rest elements. Rust slice patterns (`[first, .., last]`, `[first, rest @ ..]` binding a slice view) and their exhaustiveness over lengths. Swift and Go have no array patterns. Kotlin destructures data classes but has no array patterns.
-- **Cost.** A new `Pattern` variant in the AST, its dump, `fmt`, `idcheck` and `trivia`; length constructors in the matrix; a length test and a tail copy in the emitter; FixedArray length checks, which need the scrutinee type where irrefutability is decided. About 600 lines. Codes in the patterns range: E0722 (`...` twice or not last), E0723 (FixedArray length), E0724 (named rest on a FixedArray), E0726 (an array pattern on another type).
+- **Cost.** A new `Pattern` variant in the AST, its dump, `fmt`, `ast/ids` and `trivia`; length constructors in the matrix; a length test and a tail copy in the emitter; FixedArray length checks, which need the scrutinee type where irrefutability is decided. About 600 lines. Codes in the patterns range: E0722 (`...` twice or not last), E0723 (FixedArray length), E0724 (named rest on a FixedArray), E0726 (an array pattern on another type).
 
 Built: part 1 (node array-patterns, 2026-11-12). Amendments from the build:
 

@@ -1,7 +1,7 @@
 // std/internal/async. Tasks and their handles (D109 items 1 and 2).
 //
 // A task frame starts with this header; the value slot and the body's
-// variables follow it (emitasync.nra). The frame is the handle: Async<T> is a
+// variables follow it (emit/async/tasks.nra). The frame is the handle: Async<T> is a
 // narra_task*, and copies of a handle share the frame.
 //
 // Who holds a reference: each copy of the handle, each task in a waiter list,
@@ -396,7 +396,7 @@ static void narra_task_check_watchers(narra_task* live) {
 }
 
 // Async generators (D110 items 1, 4 and 5). A stream is a task frame whose
-// header is followed by narra_stream_part (emitasyncgenerators.nra). Each
+// header is followed by narra_stream_part (emit/async/generators.nra). Each
 // Async.next makes a step, a bare task { narra_step s; Option<T> value; }
 // that the stream's step function allocates holding None. The body runs only
 // while a step is pending: a yield fills the first pending step, and the end

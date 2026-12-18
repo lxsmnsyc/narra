@@ -1,4 +1,4 @@
-// The registry rows, checks and emitters of std/internal (cell, coroutine, float, probe, math, clock, terminal and entropy).
+// The registry rows, checks and emitters of std/internal (cell, coroutine, float, probe, math, clock, terminal, entropy and digest).
 import { StdFunc } from "narrac/std/builtins"
 import { Type } from "narrac/check/types"
 import { Checker, Walker, getExpressionId } from "narrac/check/check"
@@ -14,6 +14,7 @@ import {
   temp,
   ownedTemp,
   readNodeType,
+  useHelper,
   declareUnset,
   consume,
   releaseCode,
@@ -28,6 +29,7 @@ import {
   emitFixedCall,
   findVariant,
   ioEither,
+  arrayStruct,
 } from "narrac/std/stdemithelp"
 import * as Int from "std/int"
 import * as Str from "std/string"
@@ -174,6 +176,23 @@ export const INTERNAL_TERMINAL_FUNCS: Array<StdFunc> = [
   },
 ]
 
+export const INTERNAL_DIGEST_FUNCS: Array<StdFunc> = [
+  StdFunc {
+    name: "HardwareDigest.compressSHA256",
+    module: "std/internal/digest",
+    key: "compressSHA256",
+    mutables: [true, false, false, false],
+    check: "checkCompressDigest",
+  },
+  StdFunc {
+    name: "HardwareDigest.compressSHA1",
+    module: "std/internal/digest",
+    key: "compressSHA1",
+    mutables: [true, false, false, false],
+    check: "checkCompressDigest",
+  },
+]
+
 export const INTERNAL_ENTROPY_FUNCS: Array<StdFunc> = [
   StdFunc {
     name: "Entropy.seed",
@@ -212,6 +231,29 @@ function checkCoResume<W: Walker>(
   panic(`internal error: ${name} needs a generator`)
 }
 
+function checkCompressDigest<W: Walker>(
+  mutable checker: Checker,
+  walker: W,
+  pos: Pos,
+  arguments: Array<Arg>,
+  name: string,
+): Type from checker uses alloc {
+  if (!checkArgumentCount(mutable checker, walker, pos, arguments, name, 4)) {
+    return Type.TBool
+  }
+  const found = checkExpression(mutable checker, walker, arguments[0].value, None)
+  if (found is Type.TArray(Type.TU32)) {
+    checkMutableArgument(mutable checker, arguments[0].value)
+    checkArgumentAgainst(mutable checker, walker, arguments[1].value, Type.TBytes)
+    checkArgumentAgainst(mutable checker, walker, arguments[2].value, Type.TInt)
+    checkArgumentAgainst(mutable checker, walker, arguments[3].value, Type.TInt)
+    checkExclusive(mutable checker, arguments, [0])
+    return Type.TBool
+  }
+  // Only std/digest calls these, with its state array.
+  panic(`internal error: ${name} needs an Array<u32>`)
+}
+
 function checkCellStore<W: Walker>(
   mutable checker: Checker,
   walker: W,
@@ -241,6 +283,9 @@ export function checkInternalCall<W: Walker>(
 ): Type from checker uses alloc {
   if (kind == "checkCellStore") {
     return checkCellStore(mutable checker, walker, pos, arguments, name)
+  }
+  if (kind == "checkCompressDigest") {
+    return checkCompressDigest(mutable checker, walker, pos, arguments, name)
   }
   if (kind == "checkCoResume") {
     return checkCoResume(mutable checker, walker, pos, arguments, name)
@@ -287,6 +332,30 @@ function emitCoResume<W: EmitWalker>(
   return ioEither(mutable emitter, optionType, `${status} > 0`, some, [output], none, [])
 }
 
+function emitCompressDigest<W: EmitWalker>(
+  walker: W,
+  mutable emitter: Emitter,
+  name: string,
+  arguments: Array<Arg>,
+): Code uses alloc {
+  const arrayType = copy(readNodeType(emitter, getExpressionId(arguments[0].value)))
+  const dataText = argumentText(walker, mutable emitter, arguments, 1)
+  const data = temp(mutable emitter, Type.TBytes, dataText)
+  const offsetText = argumentText(walker, mutable emitter, arguments, 2)
+  const offset = temp(mutable emitter, Type.TInt, offsetText)
+  const blocksText = argumentText(walker, mutable emitter, arguments, 3)
+  const blocks = temp(mutable emitter, Type.TInt, blocksText)
+  const pointer = EmitWalker.emitLvaluePointer(walker, mutable emitter, arguments[0].value)
+  // The state is written in place, so the array must not be shared.
+  const unique = useHelper(emitter, arrayStruct(emitter, arrayType), "unique")
+  writeLine(mutable emitter, `*${pointer} = ${unique}(*${pointer});`)
+  let call = "narra_digest_compress_sha256"
+  if (name == "HardwareDigest.compressSHA1") {
+    call = "narra_digest_compress_sha1"
+  }
+  return plain(`${call}((*${pointer})->items, (*${pointer})->len, ${data}, ${offset}, ${blocks})`)
+}
+
 function emitCellStore<W: EmitWalker>(
   walker: W,
   mutable emitter: Emitter,
@@ -320,6 +389,9 @@ export function emitInternalCall<W: EmitWalker>(
 ): Code uses alloc {
   if (name == "CellSlot.store") {
     return emitCellStore(walker, mutable emitter, arguments)
+  }
+  if (Str.startsWith(name, "HardwareDigest.")) {
+    return emitCompressDigest(walker, mutable emitter, name, arguments)
   }
   if (name == "Co.next" || name == "Co.resume") {
     return emitCoResume(walker, mutable emitter, nodeId, arguments)

@@ -41,6 +41,7 @@ const CASES = [
   "tag-key",
   "status-owner",
   "release-mode",
+  "changelog-section",
 ]
 
 const GIT_ENVIRONMENT = [
@@ -129,6 +130,8 @@ export function runCase(context: Context, testCase: TestCase): Result<bool, stri
     checkStatusOwner(context, scratch, mutable failures)
   } else if (name == "release-mode") {
     checkReleaseMode(context, scratch, mutable failures)
+  } else if (name == "changelog-section") {
+    checkChangelogSection(context, scratch, mutable failures)
   } else {
     failures = [`unknown case ${name}`]
   }
@@ -1403,4 +1406,80 @@ function checkStatusOwner(
     "narrac is named",
     Arrays.contains(listLines(outer), "missing changeset: narrac changed since main"),
   )
+}
+
+function runChangelogSection(
+  context: Context,
+  root: string,
+  arguments: Array<string>,
+): CommandResult uses io, alloc {
+  let full = [Path.join(context.repository, "scripts/release/changelog-section.sh")]
+  for (const argument of arguments) {
+    Arrays.push(mutable full, argument)
+  }
+  let command = copy(Shell.newCommand("sh", full))
+  command.directory = root
+  command.environment = GIT_ENVIRONMENT
+  return Shell.runCommand(command)
+}
+
+function checkChangelogSection(
+  context: Context,
+  scratch: Scratch,
+  mutable failures: Array<string>,
+) uses io, alloc {
+  const root = Path.join(scratch.work, "section")
+  const expected = Path.join(context.testdata, "changeset/expected")
+  copyFixture(expected, root)
+  expectGit(mutable failures, "init", root, ["init", "-b", "main"])
+  expectGit(mutable failures, "add", root, ["add", "."])
+  // A file and a version
+  const core = runChangelogSection(context, root, ["core/CHANGELOG.md", "0.4.0"])
+  checkCode(mutable failures, "core section", core, 0)
+  checkText(
+    mutable failures,
+    "core section text",
+    core.output,
+    "### Minor changes\n\n- Add streaming reads.\n\n### Patch changes\n\n- Fix a crash on empty input.\n  It happened when the first line was blank.\n",
+  )
+  // A section ends at the next version heading, so an older version is not part of it
+  const docs = runChangelogSection(context, root, ["docs/CHANGELOG.md", "0.1.1"])
+  checkText(
+    mutable failures,
+    "docs section text",
+    docs.output,
+    "### Patch changes\n\n- Add streaming reads.\n",
+  )
+  // The last section runs to the end of the file
+  const first = runChangelogSection(context, root, ["docs/CHANGELOG.md", "0.1.0"])
+  checkText(
+    mutable failures,
+    "last section text",
+    first.output,
+    "### Minor changes\n\n- First release.\n",
+  )
+  // A member name finds its changelog by the title
+  const member = runChangelogSection(context, root, ["--member", "app", "1.2.1"])
+  checkCode(mutable failures, "member section", member, 0)
+  checkText(
+    mutable failures,
+    "member section text",
+    member.output,
+    "### Patch changes\n\n- Updated dependency core to 0.4.0\n",
+  )
+  // A missing version, member or file fails with a reason
+  const version = runChangelogSection(context, root, ["core/CHANGELOG.md", "9.9.9"])
+  checkCode(mutable failures, "missing version", version, 1)
+  checkHas(mutable failures, "missing version reason", version, "no section '## 9.9.9'")
+  const unknown = runChangelogSection(context, root, ["--member", "nothing", "0.4.0"])
+  checkCode(mutable failures, "missing member", unknown, 1)
+  checkHas(
+    mutable failures,
+    "missing member reason",
+    unknown,
+    "no CHANGELOG.md starts with '# nothing'",
+  )
+  const file = runChangelogSection(context, root, ["none/CHANGELOG.md", "0.4.0"])
+  checkCode(mutable failures, "missing file", file, 1)
+  checkHas(mutable failures, "missing file reason", file, "missing changelog")
 }

@@ -7,6 +7,9 @@ name: release
 #            tags are pushed and, when the compiler has a new version, every archive is built,
 #            smoke-tested and published as a GitHub release.
 #   none:    nothing to do.
+# Every compiler release also publishes the C seed (narrac-<version>.c and its .sha256). A manual
+# run with publish_seed set builds no archive and publishes only a seed prerelease, seed-<date>,
+# so a new language feature can reach the compiler's own source without a full release.
 # A tag pushed with GITHUB_TOKEN starts no workflow, and a push of more than three tags starts
 # no tag event at all, so the build, smoke and release jobs run in this same run.
 on:
@@ -22,8 +25,13 @@ on:
       - install.sh
       - install.ps1
   # A manual run builds and smoke-tests every archive of a branch under a test version, as a pull
-  # request does. It publishes nothing.
+  # request does. It publishes nothing, unless publish_seed is set.
   workflow_dispatch:
+    inputs:
+      publish_seed:
+        description: "Publish a seed-<date> prerelease with the C seed of this commit and no archives"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -40,6 +48,8 @@ jobs:
       mode: ${{ steps.mode.outputs.mode }}
       build: ${{ steps.plan.outputs.build }}
       version: ${{ steps.plan.outputs.version }}
+      seed-name: ${{ steps.plan.outputs.seed-name }}
+      seed-tag: ${{ steps.plan.outputs.seed-tag }}
     permissions:
       contents: read
     steps:
@@ -60,7 +70,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: narrac
-          path: ${{ runner.temp }}/narrac/narrac
+          # stage2.c is the C of this commit; the seed job turns it into the seed.
+          path: |
+            ${{ runner.temp }}/narrac/narrac
+            ${{ runner.temp }}/narrac/stage2.c
           if-no-files-found: error
           retention-days: 1
       - name: Select mode
@@ -72,18 +85,47 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           COMPILER_VERSION: ${{ steps.mode.outputs.compiler-version }}
+          PUBLISH_SEED: ${{ inputs.publish_seed }}
         run: |
           # A trial build (pull request, manual run) uses a test version. A push builds only
-          # for a new compiler version, and then that version is the release.
-          if [ "$EVENT" != push ]; then
-            echo "build=true" >> "$GITHUB_OUTPUT"
-            echo "version=0.0.0-test" >> "$GITHUB_OUTPUT"
+          # for a new compiler version, and then that version is the release. A manual run
+          # with publish_seed builds no archive: it names a seed-<date> prerelease instead,
+          # seed-<date>-2, -3 and so on when the tag exists. A tag is never reused.
+          if [ "$EVENT" = workflow_dispatch ] && [ "$PUBLISH_SEED" = true ]; then
+            # Only main publishes a seed: the pin of a later change trusts what this run builds.
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "publish_seed runs only on main, not on $GITHUB_REF" >&2
+              exit 1
+            fi
+            seed_day=$(date -u +%Y%m%d)
+            seed_tag="seed-$seed_day"
+            count=1
+            while git rev-parse -q --verify "refs/tags/$seed_tag" > /dev/null; do
+              count=$((count + 1))
+              seed_tag="seed-$seed_day-$count"
+            done
+            {
+              echo "build=false"
+              echo "version="
+              echo "seed-tag=$seed_tag"
+              echo "seed-name=narrac-$seed_tag"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" != push ]; then
+            {
+              echo "build=true"
+              echo "version=0.0.0-test"
+            } >> "$GITHUB_OUTPUT"
           elif [ -n "$COMPILER_VERSION" ]; then
-            echo "build=true" >> "$GITHUB_OUTPUT"
-            echo "version=$COMPILER_VERSION" >> "$GITHUB_OUTPUT"
+            {
+              echo "build=true"
+              echo "version=$COMPILER_VERSION"
+              echo "seed-name=narrac-$COMPILER_VERSION"
+            } >> "$GITHUB_OUTPUT"
           else
-            echo "build=false" >> "$GITHUB_OUTPUT"
-            echo "version=" >> "$GITHUB_OUTPUT"
+            {
+              echo "build=false"
+              echo "version="
+            } >> "$GITHUB_OUTPUT"
           fi
 
   # Opens or updates the "chore: version packages" pull request. Merging it approves the release.
@@ -140,14 +182,15 @@ jobs:
 
   # Pushes the tags of every member whose version has none: packages as <name>/v<version>, the
   # compiler as v<version>. Any number of tags works, because nothing waits for a tag event.
-  # It runs after the build and smoke jobs (when there are any), so a failed build leaves the
-  # version untagged and the next push to main tries again.
+  # It runs after the build, smoke and seed jobs (when there are any), so a failed build or seed
+  # leaves the version untagged and the next push to main tries again.
   tag:
-    needs: [select-mode, build, smoke]
+    needs: [select-mode, build, smoke, seed]
     if: >-
       always() && needs.select-mode.outputs.mode == 'publish'
       && needs.build.result != 'failure' && needs.build.result != 'cancelled'
       && needs.smoke.result != 'failure' && needs.smoke.result != 'cancelled'
+      && needs.seed.result != 'failure' && needs.seed.result != 'cancelled'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -179,6 +222,87 @@ jobs:
           echo "::add-mask::$auth"
           # shellcheck disable=SC2086
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin $refs
+
+  # The C seed of this commit: what the compiler emits for itself, the file seed-update.sh
+  # writes. It reuses the stage 2 C that select-mode built, so there is no second bootstrap. It
+  # runs only for a compiler release or a seed prerelease, never on a trial. It is built here,
+  # with a read-only token, and published by the jobs that can write.
+  seed:
+    needs: select-mode
+    if: needs.select-mode.outputs.seed-name != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: narrac
+          path: ${{ runner.temp }}/narrac
+      - name: Emit the seed and its checksum
+        env:
+          SEED_NAME: ${{ needs.select-mode.outputs.seed-name }}
+        run: |
+          mkdir seed-out
+          sh scripts/seed-update.sh --stage2 "$RUNNER_TEMP/narrac/stage2.c" --output "seed-out/$SEED_NAME.c"
+          (cd seed-out && sha256sum "$SEED_NAME.c" > "$SEED_NAME.c.sha256")
+          cat "seed-out/$SEED_NAME.c.sha256"
+      - name: Build the seed with cc alone
+        env:
+          SEED_NAME: ${{ needs.select-mode.outputs.seed-name }}
+        run: |
+          cc -O2 -DNARRA_RELEASE -std=c11 -w -o "$RUNNER_TEMP/narrac-seed" "seed-out/$SEED_NAME.c" -lm
+          "$RUNNER_TEMP/narrac-seed" --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: seed
+          path: seed-out/*
+          if-no-files-found: error
+
+  # A manual run with publish_seed: a prerelease that holds only the seed. gh creates the tag at
+  # this commit. It is a prerelease, so releases/latest, which the installer reads, skips it.
+  seed-release:
+    needs: [select-mode, seed]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.select-mode.outputs.seed-tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: seed
+          path: seed-out
+      - name: Create the seed prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SEED_TAG: ${{ needs.select-mode.outputs.seed-tag }}
+        run: |
+          # The tag must not exist: a tag is never moved or reused. Only a 404 means it is free;
+          # any other failure stops the job.
+          if found=$(gh api "repos/$GH_REPO/git/ref/tags/$SEED_TAG" 2>&1); then
+            echo "tag $SEED_TAG exists; run again" >&2
+            exit 1
+          fi
+          case "$found" in
+            *"HTTP 404"*) ;;
+            *)
+              echo "could not check tag $SEED_TAG: $found" >&2
+              exit 1
+              ;;
+          esac
+          gh release create "$SEED_TAG" seed-out/* --target "$GITHUB_SHA" --title "$SEED_TAG" --prerelease \
+            --notes "C seed of the compiler at $GITHUB_SHA, built with cc alone. See seed/README.md."
 
   build:
     name: build (${{ matrix.row }})
@@ -303,7 +427,7 @@ jobs:
 
   release:
     name: release
-    needs: [select-mode, build, smoke, tag]
+    needs: [select-mode, build, smoke, tag, seed]
     if: github.event_name == 'push' && needs.select-mode.outputs.version != ''
     runs-on: ubuntu-24.04
     permissions:
@@ -322,6 +446,10 @@ jobs:
           path: dist
           pattern: archive-*
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          name: seed
       - name: Collect the assets
         env:
           VERSION: ${{ needs.select-mode.outputs.version }}
@@ -339,7 +467,15 @@ jobs:
               fi
             done
           done
-          # One file with every checksum, and the installers.
+          # The C seed and its checksum file must be there too.
+          for file in "narrac-$VERSION.c" "narrac-$VERSION.c.sha256"; do
+            if [ ! -f "dist/$file" ]; then
+              echo "missing asset: $file" >&2
+              exit 1
+            fi
+          done
+          # One file with every archive checksum, and the installers. The seed checksum stays out
+          # of checksums.txt: it is a source file, not an archive the installer verifies.
           (cd dist && cat narra-*.sha256 > checksums.txt)
           cp install.sh install.ps1 dist/
       - name: Create the release

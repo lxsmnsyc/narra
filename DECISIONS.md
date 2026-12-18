@@ -901,6 +901,7 @@ Decision: the repository has no Go compiler. `seed/narrac.c`, the C that the sel
 - **Alternative rejected.** Download a release binary to bootstrap: needs a network and a trusted host for every build. GitHub Releases come later, for distribution only.
 - **Cost.** The seed is a 6 MB generated file; a merge that changes `selfhost/` on two branches regenerates it instead of merging it.
 - **Cost.** C is the only backend, so the seed is the same on every platform (macOS arm64 and Linux x86_64 are checked).
+- **Amended by D128.** The seed is no longer committed: it is a release asset pinned by hash.
 
 ## D90. `Cell<T>`: a source module over a box, shared by every copy of the handle
 
@@ -2120,6 +2121,20 @@ Decision: `Shape` gets a third function, `readJSON(mutable reader: JSONReader): 
 - **Alternative rejected.** A `Decoder` trait with generic trait functions, as in serde: trait functions cannot take their own type parameters, so each type would need an implementation per format.
 - **Alternative rejected.** An event stream that the type consumes: the type has to hold partial state for every nesting level, which is what the tree avoided.
 - **Cost.** Every hand-written `implement Shape` block gains one function. A format other than JSON that wants streaming adds its own function and reader later. Two paths still scan twice: an enum whose "type" key is not first (it is read as a `Value`), and any failed decode (the rescan for a syntax error).
+
+## D128. The seed is a release asset, pinned by the repository, not a committed file
+
+Decision (maintainer, 2026-12-18): the C seed leaves the tree. Every compiler release publishes it as an asset, `narrac-<version>.c` with a `.sha256`, next to the binaries. The repository keeps a small pin, a release tag and the sha256 of that asset. The bootstrap fetches the pinned file into a cache outside the tree, checks the hash, and builds it with `cc`. Amends D89, which kept the seed in git.
+
+1. **One file per release.** The seed is the same C on every platform (D89), so one asset serves every host. The release workflow emits it with the compiler built from that commit, the way `scripts/seed-update.sh` does, and builds it with `cc` before publishing.
+2. **The pin.** `seed/version` holds the tag and the sha256. A compiler pull request that moves the seed changes the pin, a few lines, not 14 MB. `NARRA_SEED=<path>` replaces the download for offline and distro builds; the hash is checked either way, before `cc` runs.
+3. **A feature without a full release.** `selfhost/src` may use only features the pinned seed compiles. To let a new feature reach the compiler's own source, a manual run of the release workflow with `publish_seed` publishes a prerelease tagged `seed-<YYYYMMDD>` (`-2`, `-3` for a repeat) from the dispatching commit. It holds only the `.c` and its `.sha256`. The workflow creates the tag, and a tag is never moved or reused. A prerelease is skipped by `releases/latest`, so the installer never sees it.
+4. **Hosting.** GitHub releases only.
+
+- **Reason.** Every compiler pull request regenerated the 14 MB file, so parallel pull requests always conflicted on it, and history grew with each copy.
+- **Rejected:** keep committing the seed (the conflicts and the growth stay); download a release `narrac` binary to bootstrap (there is no binary for a host without a release row, and the build then trusts a binary where it can read C); Git LFS (needs an LFS client on every build host and still stores a version per change); a pin to a CI artifact (artifacts expire, and only a signed-in user can download them).
+- **Trust.** The pinned hash is the only trust anchor. Whoever changes the pin changes what every build compiles first, so a pin change is reviewed as code, and only a run on `main` publishes a seed. Pinned `seed-*` prereleases are never deleted.
+- **Cost.** A first build needs the network, or a seed file placed by hand. The first seed asset must be published before the tree drops its copy, so the change lands in two pull requests.
 
 ## D129. Benchmarks are a std library, not syntax or a command
 

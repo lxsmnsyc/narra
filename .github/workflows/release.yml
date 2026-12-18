@@ -22,6 +22,7 @@ on:
       - .github/workflows/release.yml
       - scripts/release-build.sh
       - scripts/release-mode.sh
+      - scripts/release/changelog-section.sh
       - install.sh
       - install.ps1
   # A manual run builds and smoke-tests every archive of a branch under a test version, as a pull
@@ -172,6 +173,15 @@ jobs:
             echo "Merging this pull request releases these versions:"
             echo
             sed 's/^/- /' "$RUNNER_TEMP/version-notes.txt"
+            # The section each CHANGELOG.md just gained, one heading per released package. A
+            # version line reads `<name> <old> -> <new> (<level>)`.
+            while read -r name _old arrow new _level; do
+              [ "$arrow" = "->" ] || continue
+              echo
+              echo "## $name@$new"
+              echo
+              sh scripts/release/changelog-section.sh --member "$name" "$new"
+            done < "$RUNNER_TEMP/version-notes.txt"
           } > "$RUNNER_TEMP/body.md"
           number=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
@@ -222,6 +232,21 @@ jobs:
           echo "::add-mask::$auth"
           # shellcheck disable=SC2086
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin $refs
+          # A release for each package tag, with the notes of its CHANGELOG.md section. It is not
+          # the latest release: the installer reads releases/latest, which stays the compiler's.
+          # A compiler tag (v<version>, no slash) is released by the release job with its archives.
+          sed -n 's/^created tag \(.*\/v.*\)$/\1/p' "$RUNNER_TEMP/tags.txt" | while read -r tag; do
+            name=${tag%%/v*}
+            version=${tag##*/v}
+            sh scripts/release/changelog-section.sh --member "$name" "$version" > "$RUNNER_TEMP/notes.md"
+            case "$version" in
+              *-*) prerelease=--prerelease ;;
+              *) prerelease= ;;
+            esac
+            # shellcheck disable=SC2086
+            GH_REPO=$GITHUB_REPOSITORY gh release create "$tag" --verify-tag --title "$tag" \
+              --notes-file "$RUNNER_TEMP/notes.md" --latest=false $prerelease
+          done
 
   # The C seed of this commit: what the compiler emits for itself, the file seed-update.sh
   # writes. It reuses the stage 2 C that select-mode built, so there is no second bootstrap. It
@@ -491,5 +516,7 @@ jobs:
             *-*) prerelease=--prerelease ;;
             *) prerelease= ;;
           esac
+          # The notes are the compiler's CHANGELOG.md section of this version; no section fails the job.
+          sh scripts/release/changelog-section.sh --member narrac "$VERSION" > "$RUNNER_TEMP/notes.md"
           # shellcheck disable=SC2086
-          gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" --generate-notes $prerelease
+          gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" $prerelease

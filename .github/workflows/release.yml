@@ -225,6 +225,16 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Every release body is a CHANGELOG.md section, so check each one before any tag is
+          # pushed: a missing section must not leave a tag without a release.
+          "$RUNNER_TEMP/narrac/narrac" changeset tag --dry-run | sed -n 's/^would create tag //p' > "$RUNNER_TEMP/planned.txt"
+          while read -r tag; do
+            case "$tag" in
+              */v*) name=${tag%%/v*} version=${tag##*/v} ;;
+              *) name=narrac version=${tag#v} ;;
+            esac
+            sh scripts/release/changelog-section.sh --member "$name" "$version" > /dev/null
+          done < "$RUNNER_TEMP/planned.txt"
           "$RUNNER_TEMP/narrac/narrac" changeset tag | tee "$RUNNER_TEMP/tags.txt"
           refs=$(sed -n 's/^created tag \(.*\)$/refs\/tags\/\1/p' "$RUNNER_TEMP/tags.txt")
           [ -n "$refs" ] || exit 0
@@ -232,20 +242,62 @@ jobs:
           echo "::add-mask::$auth"
           # shellcheck disable=SC2086
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin $refs
-          # A release for each package tag, with the notes of its CHANGELOG.md section. It is not
-          # the latest release: the installer reads releases/latest, which stays the compiler's.
-          # A compiler tag (v<version>, no slash) is released by the release job with its archives.
-          sed -n 's/^created tag \(.*\/v.*\)$/\1/p' "$RUNNER_TEMP/tags.txt" | while read -r tag; do
-            name=${tag%%/v*}
-            version=${tag##*/v}
-            sh scripts/release/changelog-section.sh --member "$name" "$version" > "$RUNNER_TEMP/notes.md"
+
+  # A GitHub release for each package tag, with the notes of its CHANGELOG.md section. It is not
+  # the latest release: the installer reads releases/latest, which stays the compiler's. It looks
+  # at the current version of every package on each push to main, so a release that failed after
+  # its tag was pushed is created by the next run. A package tag is <name>/v<version>. The
+  # compiler (the member narrac) is released with its archives by the release job, and a failed
+  # run of that job is recovered by re-running it.
+  package-releases:
+    name: package releases
+    needs: [select-mode, tag]
+    if: >-
+      always() && github.event_name == 'push' && needs.select-mode.result == 'success'
+      && needs.tag.result != 'failure' && needs.tag.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create the missing package releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for changelog in $(git ls-files '*CHANGELOG.md'); do
+            name=$(head -n 1 "$changelog" | sed -n 's/^# //p')
+            version=$(sed -n 's/^## //p' "$changelog" | head -n 1)
+            [ -n "$name" ] && [ -n "$version" ] || continue
+            [ "$name" != narrac ] || continue
+            tag="$name/v$version"
+            # No tag yet: the version pull request is not merged, or the tag job failed.
+            git rev-parse -q --verify "refs/tags/$tag" > /dev/null || continue
+            # Only a 404 means the release is missing; any other failure stops the job.
+            if found=$(gh api "repos/$GH_REPO/releases/tags/$tag" 2>&1); then
+              continue
+            fi
+            case "$found" in
+              *"HTTP 404"*) ;;
+              *)
+                echo "could not check release $tag: $found" >&2
+                exit 1
+                ;;
+            esac
+            sh scripts/release/changelog-section.sh "$changelog" "$version" > "$RUNNER_TEMP/notes.md"
             case "$version" in
               *-*) prerelease=--prerelease ;;
               *) prerelease= ;;
             esac
             # shellcheck disable=SC2086
-            GH_REPO=$GITHUB_REPOSITORY gh release create "$tag" --verify-tag --title "$tag" \
-              --notes-file "$RUNNER_TEMP/notes.md" --latest=false $prerelease
+            gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" --latest=false $prerelease
           done
 
   # The C seed of this commit: what the compiler emits for itself, the file seed-update.sh
